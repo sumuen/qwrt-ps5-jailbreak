@@ -1,0 +1,82 @@
+#!/bin/sh
+# ps5block 2.0-qwrt HTTP (:18080) fallback CGI handler for uhttpd -E
+# Static assets (/elnino/*, /relapse/*, /hb.js, /index.html) are served directly by uhttpd;
+# this handler serves connectivity checks (GET/POST) and User's Guide fallback paths.
+
+ENV_FILE="/var/run/ps5block/jb-host.env"
+JB_ROOT="/mnt/storage/ps5/jb-host/www"
+JB_MODE="auto"
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+
+uri="${REQUEST_URI:-/}"
+path="${uri%%\?*}"
+qs=""
+case "$uri" in
+	*\?*) qs="${uri#*\?}" ;;
+esac
+
+send_text() {
+	printf 'Status: 200 OK\r\n'
+	printf 'Content-Type: text/plain; charset=utf-8\r\n'
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf '\r\n'
+	printf '%s' "$1"
+}
+
+send_redirect() {
+	printf 'Status: 302 Found\r\n'
+	printf 'Location: %s\r\n' "$1"
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf 'Content-Type: text/plain; charset=utf-8\r\n'
+	printf '\r\n'
+	printf 'Redirecting to %s\n' "$1"
+}
+
+case "$path" in
+	/netstart/icst|/netstart/icst/*|/netstart/*)
+		send_text "Success"
+		exit 0
+		;;
+	/networktest|/networktest/*)
+		send_text "OK"
+		exit 0
+		;;
+	/elnino|/elnino/)
+		send_redirect "/elnino/index.html${qs:+?$qs}"
+		exit 0
+		;;
+	/relapse|/relapse/)
+		send_redirect "/relapse/index.html${qs:+?$qs}"
+		exit 0
+		;;
+	/favicon.ico)
+		printf 'Status: 204 No Content\r\n\r\n'
+		exit 0
+		;;
+esac
+
+# Lock mode configured in LuCI: redirect to /index.html?mode=<elnino|relapse> unless caller passed mode=
+case "$JB_MODE" in
+	elnino|relapse)
+		case "&$qs&" in
+			*"&mode="*) ;;
+			*)
+				send_redirect "/index.html?mode=$JB_MODE"
+				exit 0
+				;;
+		esac
+		;;
+esac
+
+if [ -r "$JB_ROOT/index.html" ]; then
+	printf 'Status: 200 OK\r\n'
+	printf 'Content-Type: text/html; charset=utf-8\r\n'
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf '\r\n'
+	cat "$JB_ROOT/index.html"
+else
+	printf 'Status: 503 Service Unavailable\r\n'
+	printf 'Content-Type: text/plain; charset=utf-8\r\n'
+	printf '\r\n'
+	printf 'ps5block jb-host static root missing: %s/index.html\n' "$JB_ROOT"
+fi

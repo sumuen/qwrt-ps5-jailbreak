@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# New DHCP lease: if it is a PlayStation (or configured console), sync the block set at once.
+case "$ACTION" in add|old|update) ;; *) exit 0 ;; esac
+[ "$(uci -q get ps5block.main.enabled)" = "1" ] || exit 0
+[ "$(uci -q get ps5block.main.mode)" = "global" ] && exit 0
+# shellcheck disable=SC3028 # HOSTNAME and MACADDR are set by the dnsmasq dhcp-script
+if [ "$(uci -q get ps5block.main.autodetect)" != "0" ] && /usr/sbin/ps5block is-console "$MACADDR" "$HOSTNAME"; then
+	( sleep 2; /usr/sbin/ps5block sync >/dev/null 2>&1 ) &
+	exit 0
+fi
+# In IP mode, also sync if a manually listed console MAC renewed its IP
+if [ "$(uci -q get ps5block.main.mode)" = "ip" ]; then
+	if uci -q show ps5block | grep -qi "$MACADDR"; then
+		( sleep 2; /usr/sbin/ps5block sync >/dev/null 2>&1 ) &
+	fi
+fi

@@ -1,0 +1,63 @@
+
+config ps5block 'main'
+	option enabled '0'
+	# ip     - block only PlayStation consoles (by IPv4 address; recommended behind wireless repeaters/bridges)
+	# mac    - block only PlayStation consoles (by MAC address; direct LAN/Wi-Fi to this router)
+	# global - block for every client of the LAN networks below
+	option mode 'ip'
+	option autodetect '1'
+	list lan_iface 'lan'
+
+	# Layer 1: dnsmasq answers NXDOMAIN for update domains (always network-wide)
+	option dns_block '1'
+
+	# Layers for console modes ("ip" / "mac")
+	option force_dns '1'
+	# 1 - drop external DNS requests directly instead of redirecting them to router
+	# 0 - redirect external port-53 DNS to router (and drop any leaked forwarded DNS)
+	option dns_strict '0'
+	# force the console's DNS onto specific server(s) instead of the router's
+	# default dnsmasq (empty = router). Queries for blocked domains are still blocked.
+	#list dns_server '1.1.1.1'
+	option block_dot '1'
+	option block_doh '1'
+	option l3_block '1'
+
+	# Layers for "global" mode (every LAN client) - safer defaults
+	option global_force_dns '1'
+	option global_dns_strict '0'
+	option global_block_dot '0'
+	option global_block_doh '0'
+	option global_l3_block '0'
+
+	option refresh_interval '20'
+	# TCP port the console's homebrew payload loader listens on
+	option payload_port '9021'
+
+	# What to block (DNS layer):
+	#   updates - system software updates only (games/PSN keep working)
+	#   all     - every PlayStation/PSN server (updates, game patches, store, social)
+	#   custom  - only the domains listed below
+	option blocklist 'all'
+	# Extra domains to block on top of the preset (blocked with all subdomains)
+	list domain 'ps5.update.playstation.net'
+	list domain 'sonyentertainmentnetwork.com'
+	list domain 'playstationnetwork.com'
+	list resolver '1.1.1.1'
+	list resolver '8.8.8.8'
+
+	# Local transparent jailbreak host (Phase 1: ElNino 14.00-14.42 + Relapse <=13.60)
+	# Hijacks 5 User's Guide / connectivity domains ONLY for configured consoles
+	option jb_host_enabled '0'
+	# auto | elnino | relapse
+	option jb_host_mode 'auto'
+	option jb_host_root '/mnt/storage/ps5/jb-host/www'
+	option jb_host_http_port '18080'
+	option jb_host_https_port '18443'
+
+# Consoles added by hand (or excluded from auto-detection with enabled '0')
+#config console
+#	option name 'PS5'
+#	option mac '00:11:22:33:44:55'
+#	option ip '192.168.1.50'
+#	option enabled '1'

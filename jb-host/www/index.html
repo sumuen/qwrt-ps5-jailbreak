@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>QWRT PS5 越狱</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100vh;background:#0b0e14;color:#f1f5fb;font:20px/1.5 -apple-system,"Segoe UI","Noto Sans SC",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+body{display:flex;flex-direction:column;justify-content:space-between}
+.shell{width:100%;max-width:1440px;margin:0 auto;padding:44px 72px 28px;flex:1;display:flex;flex-direction:column}
+
+/* Top PS5 System Bar */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-bottom:24px;border-bottom:1px solid #1e2736;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:16px}
+.ps-shapes{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:#141a25;border:1px solid #263247}
+.ps-shapes svg{width:16px;height:16px;display:block}
+.brand-name{font-size:17px;font-weight:600;letter-spacing:.12em;color:#b8c4d9}
+.pills{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:9px;padding:8px 16px;border-radius:999px;background:#141a25;border:1px solid #263247;font-size:15px;font-weight:600;color:#d6e0f0;letter-spacing:.03em}
+.pill.fw-pill{color:#93c5fd;border-color:#1e3a5f;background:#101c2e}
+.pill.state-idle{color:#cbd5e1}
+.pill.state-active{color:#bbf7d0;background:#0f2419;border-color:#1f5e3b}
+button.lang-btn{cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:999px;background:#141a25;border:1px solid #334155;font-size:15px;font-weight:600;color:#f1f5fb;letter-spacing:.03em}
+button.lang-btn:hover,button.lang-btn:focus{outline:3px solid #ffffff;outline-offset:3px;background:#1e293b;border-color:#60a5fa}
+.dot{width:9px;height:9px;border-radius:999px;background:#64748b;display:inline-block}
+.pill.state-idle .dot{background:#3b82f6}
+.pill.state-active .dot{background:#22c55e}
+
+/* Hero Section */
+.hero{padding:36px 0 28px}
+.hero h1{margin:0 0 10px;font-size:48px;font-weight:600;letter-spacing:-.015em;line-height:1.15;color:#ffffff}
+.hero .sub{margin:0;font-size:21px;color:#94a3b8;min-height:1.5em}
+
+/* Status Banner (Active Jailbreak) */
+.banner-ok{display:flex;align-items:center;gap:16px;padding:18px 24px;margin:0 0 28px;border-radius:16px;background:#0f2419;border:1px solid #227a48;color:#dcfce7;font-size:18px;font-weight:500}
+.banner-ok svg{width:24px;height:24px;flex:0 0 auto;color:#4ade80}
+.banner-ok strong{color:#ffffff;font-weight:600}
+
+/* PS5 Card Grid */
+.grid{display:flex;flex-wrap:wrap;gap:22px;margin:0 0 28px}
+a.tile{position:relative;flex:1 1 380px;min-width:340px;max-width:640px;display:flex;flex-direction:column;justify-content:space-between;min-height:196px;padding:26px 28px 22px;border-radius:18px;background:#141a25;border:2px solid #242f42;color:#f1f5fb;text-decoration:none}
+a.tile:focus,a.tile:hover{outline:3px solid #ffffff;outline-offset:4px;background:#1b2434;border-color:#3b82f6}
+
+/* Primary Recommended Tile (PS5 Signature Blue) */
+a.tile.primary{background:#0070d1;border-color:#2994f2;color:#ffffff}
+a.tile.primary:focus,a.tile.primary:hover{outline:3px solid #ffffff;outline-offset:4px;background:#0a7ce0;border-color:#93c5fd}
+a.tile.primary .tile-desc{color:#dbeafe}
+a.tile.primary .tile-tag{background:#005299;border-color:#3b9df5;color:#ffffff}
+a.tile.primary .tile-action{color:#ffffff}
+
+/* Primary Already-Active Console Tile (Clean PS5 Light Card) */
+a.tile.ok-primary{background:#f1f5fb;border-color:#ffffff;color:#0b0e14}
+a.tile.ok-primary:focus,a.tile.ok-primary:hover{outline:3px solid #4ade80;outline-offset:4px;background:#ffffff;border-color:#ffffff}
+a.tile.ok-primary .tile-icon{background:#dcfce7;color:#15803d;border-color:#86efac}
+a.tile.ok-primary .tile-tag{background:#15803d;border-color:#15803d;color:#ffffff}
+a.tile.ok-primary .tile-desc{color:#334155}
+a.tile.ok-primary .tile-action{color:#0f172a}
+
+/* Guarded / Dimmed Tile (Already Jailbroken) */
+a.tile.guarded{background:#10141d;border-color:#1d2534;color:#7f8ea3}
+a.tile.guarded .tile-icon{background:#141a24;border-color:#222c3d;color:#64748b}
+a.tile.guarded .tile-tag{background:#161c28;border-color:#252f42;color:#7f8ea3}
+a.tile.guarded .tile-desc{color:#64748b}
+a.tile.guarded .tile-action{color:#64748b}
+a.tile.guarded:focus,a.tile.guarded:hover{outline:3px solid #94a3b8;outline-offset:4px;background:#161c28;border-color:#475569;color:#cbd5e1}
+
+/* Armed Second-Tap Warning Tile */
+a.tile.armed{background:#261d0f;border-color:#f59e0b;color:#fef3c7}
+a.tile.armed .tile-icon{background:#3a2a12;border-color:#d97706;color:#fbbf24}
+a.tile.armed .tile-tag{background:#b45309;border-color:#f59e0b;color:#ffffff}
+a.tile.armed .tile-desc{color:#fde68a}
+a.tile.armed .tile-action{color:#fbbf24}
+a.tile.armed:focus,a.tile.armed:hover{outline:3px solid #fbbf24;outline-offset:4px;background:#302411}
+
+.tile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.tile-icon{width:44px;height:44px;border-radius:12px;background:#1c2536;border:1px solid #2e3c54;display:flex;align-items:center;justify-content:center;color:#93c5fd}
+a.tile.primary .tile-icon{background:#005aa8;border-color:#3b9df5;color:#ffffff}
+.tile-icon svg{width:22px;height:22px}
+.tile-tag{padding:4px 12px;border-radius:999px;background:#1c2536;border:1px solid #2e3c54;font-size:13px;font-weight:600;letter-spacing:.04em;color:#cbd5e1}
+
+.tile-title{font-size:25px;font-weight:600;line-height:1.25;margin:0 0 8px}
+.tile-desc{font-size:15.5px;line-height:1.45;color:#94a3b8;margin:0}
+.tile-action{margin-top:18px;padding-top:14px;border-top:1px solid rgba(255,255,255,.10);display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600;color:#cbd5e1;letter-spacing:.02em}
+a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
+.btn-glyph{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;border:1.5px solid currentColor;font-size:13px;line-height:1}
+
+/* Compact System Note */
+.note{padding:16px 22px;border-radius:14px;background:#111620;border:1px solid #1e2736;color:#94a3b8;font-size:15px;line-height:1.55}
+
+/* Bottom PS5 Controller Legend Bar */
+.footer{width:100%;border-top:1px solid #1b2332;background:#0e121a}
+.footer-inner{max-width:1440px;margin:0 auto;padding:18px 72px;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.legend{display:flex;align-items:center;gap:24px;font-size:15px;color:#cbd5e1;flex-wrap:wrap}
+.legend-item{display:inline-flex;align-items:center;gap:8px}
+.keycap{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 7px;border-radius:999px;background:#1a2232;border:1.5px solid #475569;color:#ffffff;font-size:13px;font-weight:700}
+.meta{font-size:13.5px;color:#64748b;letter-spacing:.04em}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="ps-shapes" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.2"><polygon points="12,4 20,19 4,19"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><circle cx="12" cy="12" r="7.5"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2.4"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2.2"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+      </div>
+      <span class="brand-name" id="brand-name">QWRT · PS5 越狱</span>
+    </div>
+    <div class="pills">
+      <span class="pill fw-pill" id="pill-fw">检测固件中…</span>
+      <span class="pill state-idle" id="pill-state"><span class="dot"></span><span id="pill-state-text">未越狱 · 待启动</span></span>
+      <span class="pill" id="pill-offline">QWRT 离线托管</span>
+      <button type="button" class="lang-btn" id="btn-lang" title="切换语言 / Switch Language">△ 中文 / EN</button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <h1 id="hero-title">QWRT PS5 越狱</h1>
+    <p class="sub" id="status">正在识别 PS5 固件与运行状态…</p>
+  </section>
+
+  <div class="banner-ok" id="jb-active-banner" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.3 2.3 4.8-5.2"/></svg>
+    <div id="banner-text"><strong>检测到 Payload Manager (:8084) 已在线</strong> — 当前主机已完成越狱，无需重复操作，按 PS 键返回主界面或直接打开控制台管理插件。</div>
+  </div>
+
+  <section class="grid">
+    <a class="tile ok-primary" id="btn-open-pm" href="http://127.0.0.1:8084/" hidden>
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="15" x2="13" y2="15"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-open-pm">已越狱 · 推荐</span>
+        </div>
+        <h2 class="tile-title" id="title-open-pm">打开 Payload Manager 控制台</h2>
+        <p class="tile-desc" id="desc-open-pm">当前后台服务已就绪（:8084），直接进入管理已加载插件与自启清单。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-open-pm">打开控制台</span></div>
+    </a>
+
+    <a class="tile" id="btn-relapse" href="/relapse/index.html">
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13,2 4,14 11,14 10,22 20,10 13,10"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-relapse">FW ≤ 13.60</span>
+        </div>
+        <h2 class="tile-title" id="title-relapse">Relapse 一键越狱</h2>
+        <p class="tile-desc" id="desc-relapse">WebKit + Relapse 内核链，成功后自动拉起 Payload Manager v0.6.6 并执行机内自启清单。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-relapse">启动 13.60 越狱</span></div>
+    </a>
+
+    <a class="tile" id="btn-elnino" href="/elnino/index.html">
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-elnino">FW 14.00–14.42</span>
+        </div>
+        <h2 class="tile-title" id="title-elnino">ElNino 一键越狱</h2>
+        <p class="tile-desc" id="desc-elnino">ElNino 全链路自动拉起本地 Autoloader，优先读取 USB 或 /data/ps5_autoloader 清单。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-elnino">启动 14.xx 越狱</span></div>
+    </a>
+
+    <a class="tile" id="btn-pldmgr" href="#">
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><rect x="4" y="18" width="16" height="3" rx="1"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-pldmgr">工具直启</span>
+        </div>
+        <h2 class="tile-title" id="title-pldmgr">直启 Payload Manager</h2>
+        <p class="tile-desc" id="desc-pldmgr">仅适用于已启动 elfldr (:9021) 但未运行 :8084 面板时，直接下发 v0.6.6。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-pldmgr">通过 :9021 下发</span></div>
+    </a>
+
+    <a class="tile" id="btn-autoload" href="/elnino/autoload.html">
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15"/><path d="M4 20v-5h5"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-autoload">14.xx 重载</span>
+        </div>
+        <h2 class="tile-title" id="title-autoload">ElNino Autoload 直启</h2>
+        <p class="tile-desc" id="desc-autoload">仅对已越狱 14.xx 主机手动重载本地 Autoloader（无清单时自动回退 Payload Manager）。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-autoload">重载 14.xx 加载器</span></div>
+    </a>
+  </section>
+
+  <div class="note" id="hint">
+    路由器纯本地静态托管，全程无需外网。已内置双层防重复加载锁：打开本页与越狱跳转前均会自动检测本机 :8084 状态，防止已越狱主机二次拉起自启插件。
+  </div>
+</div>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div class="legend">
+      <span class="legend-item"><span class="keycap" id="k-dpad">方向键</span><span id="l-dpad">切换卡片</span></span>
+      <span class="legend-item"><span class="keycap">L1 / R1</span><span id="l-lr">快速翻选</span></span>
+      <span class="legend-item"><span class="keycap">×</span><span id="l-cross">确认启动</span></span>
+      <span class="legend-item"><span class="keycap">○</span><span id="l-circle">取消 / 返回</span></span>
+      <span class="legend-item"><span class="keycap">△</span><span id="l-tri">切换中 / 英</span></span>
+      <span class="legend-item"><span class="keycap">PS</span><span id="l-ps">回到主界面</span></span>
+    </div>
+    <div class="meta" id="footer-meta">QWRT PS5 越狱 · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6</div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var params = new URLSearchParams(window.location.search || "");
+  var mode = (params.get("mode") || "auto").toLowerCase();
+  var ua = navigator.userAgent || "";
+  var m = /PlayStation 5\/(\d+\.\d+)(?:\D|$)/.exec(ua);
+  var fw = m ? m[1] : "";
+  var fw14 = ["14.00","14.10","14.20","14.22","14.23","14.40","14.42"];
+  var isActive = false;
+
+  var I18N = {
+    zh: {
+      htmlLang: "zh-CN",
+      docTitle: "QWRT PS5 越狱",
+      brandName: "QWRT · PS5 越狱",
+      heroTitle: "QWRT PS5 越狱",
+      pillOffline: "QWRT 离线托管",
+      langBtn: "△ 中文 / EN",
+      fwPreview: "浏览器预览",
+      fwPrefix: "PS5 FW ",
+      stateIdle: "未越狱 · 待启动",
+      stateActive: "已越狱 · :8084 在线",
+      bannerStrong: "检测到 Payload Manager (:8084) 已在线",
+      bannerRest: " — 当前主机已完成越狱，无需重复操作，按 PS 键返回主界面或直接打开控制台管理插件。",
+      tagOpenPm: "已越狱 · 推荐",
+      titleOpenPm: "打开 Payload Manager 控制台",
+      descOpenPm: "当前后台服务已就绪（:8084），直接进入管理已加载插件与自启清单。",
+      actOpenPm: "打开控制台",
+      tagRelapse: "FW ≤ 13.60",
+      titleRelapse: "Relapse 一键越狱",
+      descRelapse: "WebKit + Relapse 内核链，成功后自动拉起 Payload Manager v0.6.6 并执行机内自启清单。",
+      actRelapse: "启动 13.60 越狱",
+      tagElnino: "FW 14.00–14.42",
+      titleElnino: "ElNino 一键越狱",
+      descElnino: "ElNino 全链路自动拉起本地 Autoloader，优先读取 USB 或 /data/ps5_autoloader 清单。",
+      actElnino: "启动 14.xx 越狱",
+      tagPldmgr: "工具直启",
+      titlePldmgr: "直启 Payload Manager",
+      descPldmgr: "仅适用于已启动 elfldr (:9021) 但未运行 :8084 面板时，直接下发 v0.6.6。",
+      actPldmgr: "通过 :9021 下发",
+      tagAutoload: "14.xx 重载",
+      titleAutoload: "ElNino Autoload 直启",
+      descAutoload: "仅对已越狱 14.xx 主机手动重载本地 Autoloader（无清单时自动回退 Payload Manager）。",
+      actAutoload: "重载 14.xx 加载器",
+      tagLocked: "已锁定 · 推荐",
+      tagRecPrefix: "FW ",
+      tagRecSuffix: " · 推荐",
+      statusLockedElFw: function(v){ return "路由器已锁定 ElNino 模式（FW " + v + "），按 × 键直接启动。"; },
+      statusLockedEl: "路由器已锁定 ElNino 模式（14.00–14.42）。",
+      statusLockedReFw: function(v){ return "路由器已锁定 Relapse 模式（FW " + v + "），按 × 键一键越狱并自动拉起 Payload Manager。"; },
+      statusLockedRe: "路由器已锁定 Relapse 模式（≤ 13.60）。",
+      statusMatchEl: function(v){ return "已匹配固件 " + v + " — 推荐启动 ElNino，按 × 键确认。"; },
+      statusMatchRe: function(v){ return "已匹配固件 " + v + " — 推荐启动 Relapse，按 × 键一键越狱并自动拉起 Payload Manager。"; },
+      statusUnknownFw: function(v){ return "检测到 PS5 固件 " + v + "（未在预设列表内，可手动选择入口测试）。"; },
+      statusPreview: "当前为非 PS5 浏览器预览模式；在 PS5「用户指南」中打开会自动匹配固件并检测越狱状态。",
+      statusActive: function(v){ return (v ? ("PS5 固件 " + v + " · ") : "") + "Payload Manager 正在后台运行，已自动锁定越狱按钮防误触。"; },
+      armedDesc: "当前主机已越狱！再次按 × 键强制进入，按 ○ 键取消（跳转前仍会自动跳过重复拉起 Payload Manager）。",
+      armedAct: "× 强制进入 · ○ 取消",
+      hint: "路由器纯本地静态托管，全程无需外网。已内置双层防重复加载锁：打开本页与越狱跳转前均会自动检测本机 :8084 状态，防止已越狱主机二次拉起自启插件。",
+      kDpad: "方向键",
+      lDpad: "切换卡片",
+      lLr: "快速翻选",
+      lCross: "确认启动",
+      lCircle: "取消 / 返回",
+      lTri: "切换中 / 英",
+      lPs: "回到主界面",
+      footerMeta: "QWRT PS5 越狱 · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
+    },
+    en: {
+      htmlLang: "en",
+      docTitle: "QWRT PS5 Jailbreak",
+      brandName: "QWRT · PS5 JAILBREAK",
+      heroTitle: "QWRT PS5 Jailbreak",
+      pillOffline: "QWRT Offline Host",
+      langBtn: "△ EN / 中文",
+      fwPreview: "Browser Preview",
+      fwPrefix: "PS5 FW ",
+      stateIdle: "Standby · Ready",
+      stateActive: "Jailbroken · :8084 Online",
+      bannerStrong: "Payload Manager (:8084) is already running",
+      bannerRest: " — This PS5 is already jailbroken. Press the PS button to return home or open the console directly.",
+      tagOpenPm: "Active · Recommended",
+      titleOpenPm: "Open Payload Manager",
+      descOpenPm: "Background daemon is online (:8084). Manage running payloads and your autoload queue directly.",
+      actOpenPm: "Open Console",
+      tagRelapse: "FW ≤ 13.60",
+      titleRelapse: "Relapse Jailbreak",
+      descRelapse: "WebKit + Relapse kernel chain with automatic Payload Manager v0.6.6 handoff and console autoload.",
+      actRelapse: "Start 13.60 Exploit",
+      tagElnino: "FW 14.00–14.42",
+      titleElnino: "ElNino Jailbreak",
+      descElnino: "Full ElNino exploit chain with local Autoloader (reads USB or /data/ps5_autoloader list).",
+      actElnino: "Start 14.xx Exploit",
+      tagPldmgr: "Direct Launch",
+      titlePldmgr: "Launch Payload Manager",
+      descPldmgr: "For consoles with elfldr (:9021) active but :8084 not running yet. Sends v0.6.6 directly.",
+      actPldmgr: "Send via :9021",
+      tagAutoload: "14.xx Reload",
+      titleAutoload: "ElNino Autoload",
+      descAutoload: "Manually re-trigger local Autoloader on an already jailbroken 14.xx PS5.",
+      actAutoload: "Reload 14.xx Loader",
+      tagLocked: "Locked · Recommended",
+      tagRecPrefix: "FW ",
+      tagRecSuffix: " · Recommended",
+      statusLockedElFw: function(v){ return "Router locked to ElNino mode (FW " + v + "). Press × to start."; },
+      statusLockedEl: "Router locked to ElNino mode (14.00–14.42).",
+      statusLockedReFw: function(v){ return "Router locked to Relapse mode (FW " + v + "). Press × to jailbreak and auto-launch Payload Manager."; },
+      statusLockedRe: "Router locked to Relapse mode (≤ 13.60).",
+      statusMatchEl: function(v){ return "Detected PS5 FW " + v + " — Recommended: ElNino. Press × to confirm."; },
+      statusMatchRe: function(v){ return "Detected PS5 FW " + v + " — Recommended: Relapse (auto-launches Payload Manager). Press × to confirm."; },
+      statusUnknownFw: function(v){ return "Detected PS5 FW " + v + " (outside preset list; pick a tile manually to test)."; },
+      statusPreview: "Non-PS5 browser preview. Open User's Guide on your PS5 for automatic firmware match and jailbreak detection.",
+      statusActive: function(v){ return (v ? ("PS5 FW " + v + " · ") : "") + "Payload Manager is already online; exploit tiles are guarded against accidental relaunch."; },
+      armedDesc: "Console is already jailbroken! Press × again to force launch, or ○ to cancel (duplicate Payload Manager launch is still skipped).",
+      armedAct: "× Force Launch · ○ Cancel",
+      hint: "Hosted 100% offline on your QWRT router with zero internet required. Built-in dual :8084 guard prevents duplicate jailbreak/autoload launches.",
+      kDpad: "D-Pad",
+      lDpad: "Select Tile",
+      lLr: "Quick Switch",
+      lCross: "Confirm",
+      lCircle: "Cancel / Back",
+      lTri: "ZH / EN",
+      lPs: "Home Screen",
+      footerMeta: "QWRT PS5 Jailbreak · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
+    }
+  };
+
+  function resolveInitialLang() {
+    var q = (params.get("lang") || "").toLowerCase();
+    if (q === "en" || q === "zh") return q;
+    try {
+      var saved = window.localStorage.getItem("qwrt_ps5_jb_lang");
+      if (saved === "en" || saved === "zh") return saved;
+    } catch (e) {}
+    return "zh";
+  }
+
+  var lang = resolveInitialLang();
+
+  var elStatus = document.getElementById("status");
+  var elPillFw = document.getElementById("pill-fw");
+  var elPillState = document.getElementById("pill-state");
+  var elPillStateText = document.getElementById("pill-state-text");
+  var elBanner = document.getElementById("jb-active-banner");
+  var elBannerText = document.getElementById("banner-text");
+  var btnLang = document.getElementById("btn-lang");
+
+  var bOpenPm = document.getElementById("btn-open-pm");
+  var bEl = document.getElementById("btn-elnino");
+  var bAu = document.getElementById("btn-autoload");
+  var bRe = document.getElementById("btn-relapse");
+  var bPm = document.getElementById("btn-pldmgr");
+
+  var pldmgrUrl = new URL("/relapse/payloads/pldmgr.elf", window.location.origin).href;
+  bPm.href = "http://127.0.0.1:9021/?uri=" + encodeURIComponent(pldmgrUrl);
+
+  function setText(id, val) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = val;
+  }
+
+  function applyLanguage() {
+    var t = I18N[lang] || I18N.zh;
+    document.documentElement.lang = t.htmlLang;
+    document.title = t.docTitle;
+    setText("brand-name", t.brandName);
+    setText("hero-title", t.heroTitle);
+    setText("pill-offline", t.pillOffline);
+    btnLang.textContent = t.langBtn;
+    elPillFw.textContent = fw ? (t.fwPrefix + fw) : t.fwPreview;
+    elPillStateText.textContent = isActive ? t.stateActive : t.stateIdle;
+
+    elBannerText.textContent = "";
+    var strong = document.createElement("strong");
+    strong.textContent = t.bannerStrong;
+    elBannerText.appendChild(strong);
+    elBannerText.appendChild(document.createTextNode(t.bannerRest));
+
+    setText("tag-open-pm", t.tagOpenPm);
+    setText("title-open-pm", t.titleOpenPm);
+    setText("desc-open-pm", t.descOpenPm);
+    setText("act-open-pm", t.actOpenPm);
+
+    setText("tag-relapse", t.tagRelapse);
+    setText("title-relapse", t.titleRelapse);
+    setText("desc-relapse", t.descRelapse);
+    setText("act-relapse", t.actRelapse);
+
+    setText("tag-elnino", t.tagElnino);
+    setText("title-elnino", t.titleElnino);
+    setText("desc-elnino", t.descElnino);
+    setText("act-elnino", t.actElnino);
+
+    setText("tag-pldmgr", t.tagPldmgr);
+    setText("title-pldmgr", t.titlePldmgr);
+    setText("desc-pldmgr", t.descPldmgr);
+    setText("act-pldmgr", t.actPldmgr);
+
+    setText("tag-autoload", t.tagAutoload);
+    setText("title-autoload", t.titleAutoload);
+    setText("desc-autoload", t.descAutoload);
+    setText("act-autoload", t.actAutoload);
+
+    setText("hint", t.hint);
+    setText("k-dpad", t.kDpad);
+    setText("l-dpad", t.lDpad);
+    setText("l-lr", t.lLr);
+    setText("l-cross", t.lCross);
+    setText("l-circle", t.lCircle);
+    setText("l-tri", t.lTri);
+    setText("l-ps", t.lPs);
+    setText("footer-meta", t.footerMeta);
+
+    if (mode === "elnino") {
+      setText("tag-elnino", t.tagLocked);
+      elStatus.textContent = fw ? t.statusLockedElFw(fw) : t.statusLockedEl;
+    } else if (mode === "relapse") {
+      setText("tag-relapse", t.tagLocked);
+      elStatus.textContent = fw ? t.statusLockedReFw(fw) : t.statusLockedRe;
+    } else if (fw14.indexOf(fw) !== -1) {
+      setText("tag-elnino", t.tagRecPrefix + fw + t.tagRecSuffix);
+      elStatus.textContent = t.statusMatchEl(fw);
+    } else if (fw && parseFloat(fw) <= 13.60) {
+      setText("tag-relapse", t.tagRecPrefix + fw + t.tagRecSuffix);
+      elStatus.textContent = t.statusMatchRe(fw);
+    } else if (fw) {
+      elStatus.textContent = t.statusUnknownFw(fw);
+    } else {
+      elStatus.textContent = t.statusPreview;
+    }
+
+    if (isActive) {
+      elStatus.textContent = t.statusActive(fw);
+      [bEl, bRe, bPm, bAu].forEach(function(btn) {
+        if (btn.getAttribute("data-armed") === "1") {
+          var d = btn.querySelector(".tile-desc");
+          var a = btn.querySelector(".act-label");
+          if (d) d.textContent = t.armedDesc;
+          if (a) a.textContent = t.armedAct;
+        }
+      });
+    }
+  }
+
+  function toggleLanguage() {
+    lang = lang === "zh" ? "en" : "zh";
+    try { window.localStorage.setItem("qwrt_ps5_jb_lang", lang); } catch (e) {}
+    applyLanguage();
+  }
+
+  btnLang.addEventListener("click", toggleLanguage);
+
+  function visibleTiles() {
+    var all = [bOpenPm, bRe, bEl, bPm, bAu];
+    return all.filter(function(el) { return el && !el.hidden; });
+  }
+
+  function focusTile(el) {
+    if (!el || el.hidden) return;
+    try { el.focus(); } catch (e) {}
+    try { el.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) {}
+  }
+
+  function disarmTile(btn) {
+    if (!btn || btn.getAttribute("data-armed") !== "1") return false;
+    btn.removeAttribute("data-armed");
+    btn.classList.remove("armed");
+    btn.classList.add("guarded");
+    return true;
+  }
+
+  function disarmAll() {
+    var changed = false;
+    [bEl, bRe, bPm, bAu].forEach(function(btn) {
+      if (disarmTile(btn)) changed = true;
+    });
+    if (changed) applyLanguage();
+    return changed;
+  }
+
+  function moveFocusLinear(delta) {
+    var list = visibleTiles();
+    if (!list.length) return;
+    var cur = list.indexOf(document.activeElement);
+    var next = cur === -1 ? 0 : (cur + delta + list.length) % list.length;
+    focusTile(list[next]);
+  }
+
+  function moveFocus2D(dir) {
+    var list = visibleTiles();
+    if (!list.length) return;
+    var active = document.activeElement;
+    if (list.indexOf(active) === -1) {
+      focusTile(list[0]);
+      return;
+    }
+    var r0 = active.getBoundingClientRect();
+    var cx = r0.left + r0.width / 2;
+    var cy = r0.top + r0.height / 2;
+    var best = null;
+    var bestScore = Infinity;
+
+    list.forEach(function(el) {
+      if (el === active) return;
+      var r = el.getBoundingClientRect();
+      var x = r.left + r.width / 2;
+      var y = r.top + r.height / 2;
+      var dx = x - cx;
+      var dy = y - cy;
+      var valid = false;
+      var primary = 0;
+      var cross = 0;
+      if (dir === "left" && dx < -20) { valid = true; primary = -dx; cross = Math.abs(dy); }
+      else if (dir === "right" && dx > 20) { valid = true; primary = dx; cross = Math.abs(dy); }
+      else if (dir === "up" && dy < -20) { valid = true; primary = -dy; cross = Math.abs(dx); }
+      else if (dir === "down" && dy > 20) { valid = true; primary = dy; cross = Math.abs(dx); }
+      if (!valid) return;
+      var score = primary + cross * 2.2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    });
+
+    if (best) {
+      focusTile(best);
+    } else if (dir === "left" || dir === "up") {
+      moveFocusLinear(-1);
+    } else {
+      moveFocusLinear(1);
+    }
+  }
+
+  function handleBackAction() {
+    if (disarmAll()) {
+      if (!bOpenPm.hidden) focusTile(bOpenPm);
+      return true;
+    }
+    return false;
+  }
+
+  // DualSense / Keyboard spatial navigation
+  document.addEventListener("keydown", function(ev) {
+    var k = ev.key || "";
+    var c = ev.keyCode || 0;
+    if (k === "ArrowLeft" || c === 37) { ev.preventDefault(); moveFocus2D("left"); }
+    else if (k === "ArrowUp" || c === 38) { ev.preventDefault(); moveFocus2D("up"); }
+    else if (k === "ArrowRight" || c === 39) { ev.preventDefault(); moveFocus2D("right"); }
+    else if (k === "ArrowDown" || c === 40) { ev.preventDefault(); moveFocus2D("down"); }
+    else if (k === "PageUp" || c === 33 || c === 116) { ev.preventDefault(); moveFocusLinear(-1); }
+    else if (k === "PageDown" || c === 34 || c === 117) { ev.preventDefault(); moveFocusLinear(1); }
+    else if (k === "t" || k === "T" || k === "l" || k === "L") { ev.preventDefault(); toggleLanguage(); }
+    else if (k === " " || c === 32) {
+      if (visibleTiles().indexOf(document.activeElement) !== -1) {
+        ev.preventDefault();
+        document.activeElement.click();
+      }
+    } else if (k === "Escape" || k === "Backspace" || c === 27 || c === 8) {
+      if (handleBackAction()) {
+        ev.preventDefault();
+      }
+    }
+  });
+
+  // Optional Gamepad API polling for DualSense when exposed by WebKit
+  if (typeof navigator.getGamepads === "function") {
+    var lastPadMove = 0;
+    var prevBtn = {};
+    function pollGamepad() {
+      try {
+        var pads = navigator.getGamepads();
+        var pad = pads && (pads[0] || pads[1] || pads[2] || pads[3]);
+        if (pad && pad.buttons && pad.buttons.length >= 16) {
+          var now = Date.now();
+          var b = pad.buttons;
+          var ax = (pad.axes && pad.axes[0]) || 0;
+          var ay = (pad.axes && pad.axes[1]) || 0;
+          var dir = "";
+          if (b[12].pressed || ay < -0.55) dir = "up";
+          else if (b[13].pressed || ay > 0.55) dir = "down";
+          else if (b[14].pressed || ax < -0.55) dir = "left";
+          else if (b[15].pressed || ax > 0.55) dir = "right";
+          if (dir && now - lastPadMove > 220) {
+            lastPadMove = now;
+            moveFocus2D(dir);
+          }
+          var pressed0 = !!b[0].pressed; // Cross (×)
+          var pressed1 = !!b[1].pressed; // Circle (○)
+          var pressed3 = !!b[3].pressed; // Triangle (△)
+          var pressed4 = !!b[4].pressed; // L1
+          var pressed5 = !!b[5].pressed; // R1
+          if (pressed0 && !prevBtn[0] && visibleTiles().indexOf(document.activeElement) !== -1) {
+            document.activeElement.click();
+          }
+          if (pressed1 && !prevBtn[1]) handleBackAction();
+          if (pressed3 && !prevBtn[3]) toggleLanguage();
+          if (pressed4 && !prevBtn[4]) moveFocusLinear(-1);
+          if (pressed5 && !prevBtn[5]) moveFocusLinear(1);
+          prevBtn[0] = pressed0;
+          prevBtn[1] = pressed1;
+          prevBtn[3] = pressed3;
+          prevBtn[4] = pressed4;
+          prevBtn[5] = pressed5;
+        }
+      } catch (e) {}
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(pollGamepad);
+      } else {
+        setTimeout(pollGamepad, 80);
+      }
+    }
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(pollGamepad);
+    } else {
+      setTimeout(pollGamepad, 80);
+    }
+  }
+
+  function setInitialLayout() {
+    if (mode === "elnino") {
+      bRe.hidden = true;
+      bEl.classList.add("primary");
+      applyLanguage();
+      focusTile(bEl);
+      return;
+    }
+    if (mode === "relapse") {
+      bEl.hidden = true;
+      bAu.hidden = true;
+      bRe.classList.add("primary");
+      applyLanguage();
+      focusTile(bRe);
+      return;
+    }
+    if (fw14.indexOf(fw) !== -1) {
+      bEl.classList.add("primary");
+      applyLanguage();
+      focusTile(bEl);
+    } else if (fw && parseFloat(fw) <= 13.60) {
+      bRe.classList.add("primary");
+      applyLanguage();
+      focusTile(bRe);
+    } else {
+      applyLanguage();
+      focusTile(bRe);
+    }
+  }
+
+  function probePayloadManager(timeoutMs) {
+    return new Promise(function(resolve) {
+      var done = false;
+      function finish(up) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(up);
+      }
+      var timer = setTimeout(function() { finish(false); }, timeoutMs || 900);
+      try {
+        fetch("http://127.0.0.1:8084/favicon.svg?_=" + Date.now(), {
+          mode: "no-cors",
+          cache: "no-store"
+        }).then(function() {
+          finish(true);
+        }).catch(function() {
+          finish(false);
+        });
+      } catch (e) {
+        finish(false);
+      }
+    });
+  }
+
+  function armGuardTile(btn) {
+    btn.classList.remove("primary");
+    btn.classList.add("guarded");
+    btn.addEventListener("click", function(ev) {
+      if (btn.getAttribute("data-armed") === "1") return;
+      ev.preventDefault();
+      disarmAll();
+      btn.setAttribute("data-armed", "1");
+      btn.classList.remove("guarded");
+      btn.classList.add("armed");
+      applyLanguage();
+    });
+  }
+
+  setInitialLayout();
+
+  if (fw || params.get("probe") === "1") {
+    probePayloadManager(900).then(function(isRunning) {
+      if (!isRunning) return;
+      isActive = true;
+      elBanner.hidden = false;
+      bOpenPm.hidden = false;
+      elPillState.classList.remove("state-idle");
+      elPillState.classList.add("state-active");
+      [bEl, bRe, bPm, bAu].forEach(armGuardTile);
+      applyLanguage();
+      focusTile(bOpenPm);
+    });
+  }
+})();
+</script>
+</body>
+</html>

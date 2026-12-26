@@ -1,0 +1,2080 @@
+#!/bin/sh
+# ps5block - PlayStation 5 system & game update blocker for OpenWrt / QWRT (nftables / fw4)
+# Customized from https://github.com/dyadf/luci-app-ps5block
+# SPDX-License-Identifier: MIT
+#
+# Own nftables table "inet ps5block" with prerouting hooks (-170 / -160) that run
+# BEFORE OpenClash (mangle -150, dstnat -100), fw4 dstnat (-100) and SSR Plus+ (0),
+# plus a forward guard (-10) that drops leaked pre-existing external DNS flows and
+# resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
+# fw4 ruleset-post and integrated with OpenClash and QCA ECM.
+
+VERSION="2.0.0-qwrt"
+TABLE="ps5block"
+SHARE="/usr/share/ps5block"
+OUI_FILE="$SHARE/oui.txt"
+STATE_DIR="/var/run/ps5block"
+DNS_STATE="/etc/ps5block.dns"
+CRON_FILE="/etc/crontabs/root"
+CRON_TAG="#ps5block"
+FW4_PERSIST="/usr/share/nftables.d/ruleset-post/98-ps5block.nft"
+ECM_DEFUNCT="/sys/kernel/debug/ecm/ecm_db/defunct_all"
+LEASES="${PS5BLOCK_LEASES:-/tmp/dhcp.leases}"
+ARP="${PS5BLOCK_ARP:-/proc/net/arp}"
+CONNTRACK="${PS5BLOCK_CONNTRACK:-/proc/net/nf_conntrack}"
+# uploaded payloads wait here (tmpfs); each is deleted right after it is sent
+PAYLOAD_DIR="${PS5BLOCK_PAYLOAD_DIR:-/tmp/ps5block-payload}"
+DNS_FWD_PORT=5553
+DNS_FWD_CONF="$STATE_DIR/dnsmasq.conf"
+DNS_FWD_PID="$STATE_DIR/dnsmasq.pid"
+
+# Local transparent jailbreak host (Phase 1: ElNino 14.00-14.42 + Relapse <=13.60)
+JB_DOMAINS="manuals.playstation.net support.playstation.com www.playstation.com relapse.home.arpa ena.net.playstation.net"
+JB_CERT_DIR="/etc/ps5block"
+JB_CERT_FILE="$JB_CERT_DIR/jb-host.crt"
+JB_KEY_FILE="$JB_CERT_DIR/jb-host.key"
+JB_CGI_DIR="/usr/libexec/ps5block"
+JB_HTTP_STAGE="$STATE_DIR/jb-http-root"
+JB_HTTPS_STAGE="$STATE_DIR/jb-https-root"
+JB_HTTP_PID="$STATE_DIR/jb-http.pid"
+JB_HTTPS_PID="$STATE_DIR/jb-https.pid"
+JB_ENV_FILE="$STATE_DIR/jb-host.env"
+JB_SIG_FILE="$STATE_DIR/jb-host.sig"
+JB_DEFAULT_ROOT="/mnt/storage/ps5/jb-host/www"
+
+# Update server naming: <d|f|h><region>01.ps5.update.playstation.net
+REGIONS="au br cn eu hk jp kr mx ru sa tw uk us"
+PREFIXES="d f h"
+TEST_HOST="dus01.ps5.update.playstation.net"
+GAME_TEST_HOST="gs2.ww.prod.dl.playstation.net"
+# Additional PS5 game/patch download CDN hostnames resolved in "all" mode
+ALL_EXTRA_L3="gs2.ww.prod.dl.playstation.net gs-sec.ww.np.dl.playstation.net sgst.prod.dl.playstation.net st.prod.dl.playstation.net vulcan.dl.playstation.net"
+# Shared CDNs kept DNS-only in L3 resolution
+L3_SKIP="a192.d.akamai.net sony.akadns.net"
+
+# Public DNS / DoH / DoT resolvers (blocked for consoles when block_doh=1)
+DOH4="1.1.1.1 1.0.0.1 1.1.1.2 1.0.0.2 1.1.1.3 1.0.0.3 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 9.9.9.10 149.112.112.10 9.9.9.11 149.112.112.11 94.140.14.14 94.140.15.15 94.140.14.15 94.140.15.16 94.140.14.140 94.140.14.141 208.67.222.222 208.67.220.220 208.67.222.123 208.67.220.123 77.88.8.8 77.88.8.1 77.88.8.88 77.88.8.2 77.88.8.7 77.88.8.3 76.76.2.0 76.76.10.0 185.228.168.9 185.228.169.9 185.228.168.168 185.228.169.168 45.90.28.0 45.90.30.0 194.242.2.2 194.242.2.3 101.101.101.101 223.5.5.5 223.6.6.6 119.29.29.29 180.76.76.76 64.6.64.6 64.6.65.6 156.154.70.1 156.154.71.1 4.2.2.1 4.2.2.2 8.26.56.26 8.20.247.20 84.200.69.80 84.200.70.40 193.110.81.0 185.253.5.0 76.223.122.150 76.76.19.19"
+DOH6="2606:4700:4700::1111 2606:4700:4700::1001 2606:4700:4700::1112 2606:4700:4700::1002 2606:4700:4700::1113 2606:4700:4700::1003 2001:4860:4860::8888 2001:4860:4860::8844 2620:fe::fe 2620:fe::9 2620:fe::10 2620:fe::fe:10 2620:fe::11 2620:fe::fe:11 2a10:50c0::ad1:ff 2a10:50c0::ad2:ff 2a10:50c0::1:ff 2a10:50c0::2:ff 2620:119:35::35 2620:119:53::53 2a02:6b8::feed:0ff 2a02:6b8:0:1::feed:0ff 2a02:6b8::feed:bad 2a02:6b8:0:1::feed:bad 2606:1a40::2 2606:1a40:1::2 2a07:a8c0:: 2a07:a8c1:: 2a07:e340::2 2a07:e340::3 2a0d:2a00:1::2 2a0d:2a00:2::2"
+
+[ -f /lib/functions.sh ] && . /lib/functions.sh
+[ -f /usr/share/libubox/jshn.sh ] && . /usr/share/libubox/jshn.sh
+
+# ----------------------------------------------------------------- helpers --
+say() { [ -n "$QUIET" ] || echo "ps5block: $*"; }
+log() { logger -t ps5block "$*" 2>/dev/null; say "$*"; }
+
+cfg() {
+	local v
+	v="$(uci -q get "ps5block.main.$1")"
+	[ -n "$v" ] && echo "$v" || echo "$2"
+}
+
+# effective state of a protection layer for the current mode
+layer() {
+	local mode def
+	mode="$(cfg mode ip)"
+	case "$1" in
+		dns_block) cfg dns_block 1; return ;;
+	esac
+	if [ "$mode" = "global" ]; then
+		def=0; [ "$1" = "force_dns" ] && def=1
+		cfg "global_$1" "$def"
+	else
+		cfg "$1" 1
+	fi
+}
+
+# strict DNS: 1 = drop external port 53 directly; 0 = redirect to router (+ forward leak guard)
+strict_mode() {
+	local v
+	if [ "$(cfg mode ip)" = "global" ]; then
+		v="$(cfg global_dns_strict 0)"
+	else
+		v="$(cfg dns_strict 0)"
+	fi
+	case "$v" in
+		1|on|all|true) echo 1 ;;
+		*) echo 0 ;;
+	esac
+}
+
+join_comma() { awk 'NF { printf "%s%s", (n++ ? ", " : ""), $0 }'; }
+
+# refresh interval in minutes, sanitized (LuCI allows 5..1440)
+interval() {
+	local i
+	i="$(cfg refresh_interval 20)"
+	case "$i" in ''|*[!0-9]*) i=20 ;; esac
+	[ "$i" -lt 5 ] && i=5
+	[ "$i" -gt 1440 ] && i=1440
+	echo "$i"
+}
+
+lower() { tr 'ABCDEF' 'abcdef'; }
+table_exists() { nft list table inet "$TABLE" >/dev/null 2>&1; }
+valid_mac() { echo "$1" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
+
+# Any unicast IPv4 (including LAN private addresses)
+valid_ip4_single() {
+	echo "$1" | awk -F. 'NF == 4 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ &&
+		$1 >= 1 && $1 <= 223 && $1 != 127 && $2 <= 255 && $3 <= 255 && $4 <= 255 { ok = 1 }
+		END { exit !ok }'
+}
+
+with_lock() {
+	if command -v lock >/dev/null 2>&1; then
+		lock /var/lock/ps5block.lock
+		"$@"; local rc=$?
+		lock -u /var/lock/ps5block.lock
+		return $rc
+	fi
+	"$@"
+}
+
+# Flush QCA NSS/ECM hardware offload connections so existing streams re-enter nftables
+flush_offload() {
+	if [ -w "$ECM_DEFUNCT" ]; then
+		echo 1 > "$ECM_DEFUNCT" 2>/dev/null && log "QCA ECM offloaded flows flushed"
+	fi
+	return 0
+}
+
+# --------------------------------------------------------- console detect --
+# Static DHCP host bindings from /etc/config/dhcp
+# prints: mac ip name
+dhcp_static_hosts() {
+	local i=0 ip macs m name
+	while uci -q get "dhcp.@host[$i]" >/dev/null 2>&1; do
+		ip="$(uci -q get "dhcp.@host[$i].ip")"
+		macs="$(uci -q get "dhcp.@host[$i].mac" | lower)"
+		name="$(uci -q get "dhcp.@host[$i].name")"
+		if valid_ip4_single "$ip"; then
+			for m in $macs; do
+				valid_mac "$m" && echo "$m $ip ${name:-*}"
+			done
+		fi
+		i=$((i + 1))
+	done
+}
+
+# Known LAN clients keyed by IP (repeater-safe: devices sharing one repeater ARP MAC stay distinct).
+# prints: mac ip hostname online(0|1) arp_mac shared_arp(0|1)
+known_clients() {
+	{
+		[ -f "$ARP" ] && awk 'NR > 1 && $3 == "0x2" { print "A", $1, tolower($4) }' "$ARP"
+		[ -f "$LEASES" ] && awk 'NF >= 4 { print "L", tolower($2), $3, $4 }' "$LEASES"
+		dhcp_static_hosts | awk 'NF >= 3 { print "S", tolower($1), $2, $3 }'
+	} | awk '
+	$1 == "A" {
+		ip = $2; am = $3
+		if (am !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/) next
+		if (ip !~ /^([0-9]+\.){3}[0-9]+$/) next
+		if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip }
+		ON[ip] = 1; ARPM[ip] = am
+		if (!(am SUBSEP ip in am_ip)) { am_ip[am SUBSEP ip] = 1; arp_cnt[am]++ }
+	}
+	$1 == "L" {
+		m = $2; ip = $3; h = $4
+		if (m !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/) next
+		if (ip !~ /^([0-9]+\.){3}[0-9]+$/) next
+		if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip }
+		MAC[ip] = m
+		if (h != "" && h != "*") H[ip] = h
+	}
+	$1 == "S" {
+		m = $2; ip = $3; h = $4
+		if (m !~ /^([0-9a-f][0-9a-f]:){5}[0-9a-f][0-9a-f]$/) next
+		if (ip !~ /^([0-9]+\.){3}[0-9]+$/) next
+		if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip }
+		if (MAC[ip] == "") MAC[ip] = m
+		if ((H[ip] == "" || H[ip] == "*") && h != "" && h != "*") H[ip] = h
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			ip = order[i]
+			am = ARPM[ip]
+			sh = (am != "" && arp_cnt[am] > 1) ? 1 : 0
+			m = MAC[ip]
+			if (m == "") m = (am != "" ? am : "-")
+			if (am != "" && m != "-" && m != am) sh = 1
+			h = (H[ip] == "" ? "*" : H[ip])
+			on = (ON[ip] ? 1 : 0)
+			printf "%s %s %s %d %s %d\n", m, ip, h, on, (am == "" ? "-" : am), sh
+		}
+	}'
+}
+
+# prints: mac ip hostname how(oui|hostname) online(0|1) arp_mac shared_arp(0|1)
+detect_consoles() {
+	known_clients | awk -v ouif="$OUI_FILE" '
+		BEGIN { while ((getline l < ouif) > 0) { sub(/[ \t#].*/, "", l); if (l != "") oui[tolower(l)] = 1 } }
+		{
+			how = ""
+			if (substr($1, 1, 8) in oui) how = "oui"
+			else if (tolower($3) ~ /ps5|playstation|ps-5/) how = "hostname"
+			if (how != "") print $1, $2, $3, how, $4, $5, $6
+		}'
+}
+
+is_console() { # mac [hostname]
+	local mac host
+	mac="$(echo "$1" | lower)"; host="$(echo "$2" | tr 'A-Z' 'a-z')"
+	grep -qx "$(echo "$mac" | cut -c1-8)" "$OUI_FILE" 2>/dev/null && return 0
+	case "$host" in *ps5*|*playstation*|*ps-5*) return 0 ;; esac
+	return 1
+}
+
+# prints pipe-delimited: mac|ip|enabled|name   (manual "console" sections)
+manual_consoles() {
+	local i=0 mac ip en name
+	while uci -q get "ps5block.@console[$i]" >/dev/null 2>&1; do
+		mac="$(uci -q get "ps5block.@console[$i].mac" | lower)"
+		ip="$(uci -q get "ps5block.@console[$i].ip")"
+		en="$(uci -q get "ps5block.@console[$i].enabled")"
+		name="$(uci -q get "ps5block.@console[$i].name")"
+		valid_mac "$mac" || mac="-"
+		valid_ip4_single "$ip" || ip="-"
+		if [ "$mac" != "-" ] || [ "$ip" != "-" ]; then
+			printf '%s|%s|%s|%s\n' "$mac" "$ip" "${en:-1}" "$name"
+		fi
+		i=$((i + 1))
+	done
+}
+
+# MAC -> IP lookup map from DHCP leases, static hosts, and non-shared ARP entries
+mac_ip_map() {
+	{
+		[ -f "$LEASES" ] && awk 'NF >= 3 { print "L", tolower($2), $3 }' "$LEASES"
+		dhcp_static_hosts | awk 'NF >= 2 { print "S", tolower($1), $2 }'
+		[ -f "$ARP" ] && awk 'NR > 1 && $3 == "0x2" { print "A", tolower($4), $1 }' "$ARP"
+	} | awk '
+	$1 == "A" { am = $2; ip = $3; arp_cnt[am]++; arp_ip[am] = ip }
+	$1 == "L" { if (!($2 in M)) M[$2] = $3 }
+	$1 == "S" { if (!($2 in M)) M[$2] = $3 }
+	END {
+		for (m in M) print m, M[m]
+		for (am in arp_ip) if (arp_cnt[am] == 1 && !(am in M)) print am, arp_ip[am]
+	}'
+}
+
+# MACs that must be blocked in "mac" mode
+active_macs() {
+	local manual excl
+	manual="$(manual_consoles)"
+	{
+		echo "$manual" | awk -F'|' '$3 == "1" && $1 != "-" { print $1 }'
+		if [ "$(cfg autodetect 1)" = "1" ]; then
+			excl=" $(echo "$manual" | awk -F'|' '$3 != "1" && $1 != "-" { printf "%s ", $1 }')"
+			detect_consoles | while read -r mac _ _ _ _ _ sh; do
+				[ "$mac" = "-" ] && continue
+				case "$excl" in *" $mac "*) ;; *) echo "$mac" ;; esac
+			done
+		fi
+	} | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u
+}
+
+# IPv4 addresses that must be blocked in "ip" mode
+active_ips() {
+	local manual map
+	manual="$(manual_consoles)"
+	map="$(mac_ip_map)"
+	{
+		echo "$map" | awk 'NF >= 2 { print "MAP", $1, $2 }'
+		echo "$manual" | awk -F'|' 'NF >= 3 { print "MAN", $1, $2, $3 }'
+		if [ "$(cfg autodetect 1)" = "1" ]; then
+			detect_consoles | awk 'NF >= 2 { print "DET", $1, $2 }'
+		fi
+	} | awk '
+	$1 == "MAP" { m2i[$2] = $3 }
+	$1 == "MAN" {
+		m = $2; ip = $3; en = $4
+		if (ip == "-" && m != "-" && (m in m2i)) ip = m2i[m]
+		if (en == "1") {
+			if (ip != "-") man_inc[ip] = 1
+		} else {
+			if (m != "-") excl_m[m] = 1
+			if (ip != "-") excl_i[ip] = 1
+		}
+	}
+	$1 == "DET" {
+		m = $2; ip = $3
+		if (ip != "-" && !(m in excl_m) && !(ip in excl_i)) det_inc[ip] = 1
+	}
+	END {
+		for (ip in man_inc) out[ip] = 1
+		for (ip in det_inc) if (!(ip in excl_i)) out[ip] = 1
+		for (ip in out) print ip
+	}' | awk -F. 'NF == 4 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $1 >= 1 && $1 <= 223 && $1 != 127' | sort -u
+}
+
+# Shared repeater ARP MACs detected from LAN clients (multiple IPs sharing one ARP MAC, or ARP MAC != DHCP MAC)
+detected_repeater_macs() {
+	known_clients | awk '$6 == "1" && $5 != "-" { print $5 }' \
+		| grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u
+}
+
+# Manually configured repeater MACs (ps5block.main.repeater_mac)
+configured_repeater_macs() {
+	uci -q get ps5block.main.repeater_mac | tr ' ' '\n' | lower \
+		| grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u
+}
+
+# Active repeater MACs enforced when repeater_block=1 (configured > live detected > cached fallback)
+active_repeater_macs() {
+	[ "$(cfg repeater_block 0)" = "1" ] || return 0
+	local out
+	out="$(configured_repeater_macs)"
+	[ -n "$out" ] || out="$(detected_repeater_macs)"
+	if [ -z "$out" ] && [ -s "$STATE_DIR/repeater_macs" ]; then
+		out="$(tr ',' '\n' < "$STATE_DIR/repeater_macs" | tr -d ' ' | lower \
+			| grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u)"
+	fi
+	[ -n "$out" ] && echo "$out"
+}
+
+lan_devices() {
+	local n st d nets
+	nets="$(uci -q get ps5block.main.lan_iface)"
+	[ -n "$nets" ] || nets="lan"
+	for n in $nets; do
+		st="$(ubus call "network.interface.$n" status 2>/dev/null)"
+		d="$(echo "$st" | jsonfilter -q -e '@.l3_device' 2>/dev/null)"
+		[ -n "$d" ] || d="$(echo "$st" | jsonfilter -q -e '@.device' 2>/dev/null)"
+		[ -n "$d" ] && echo "$d"
+	done | sort -u
+}
+
+lan_ipv4_addrs() {
+	local n st ip nets out=""
+	nets="$(uci -q get ps5block.main.lan_iface)"
+	[ -n "$nets" ] || nets="lan"
+	for n in $nets; do
+		st="$(ubus call "network.interface.$n" status 2>/dev/null)"
+		ip="$(echo "$st" | jsonfilter -q -e '@["ipv4-address"][0].address' 2>/dev/null)"
+		if valid_ip4_single "$ip"; then
+			out="${out:+$out
+}$ip"
+		fi
+	done
+	if [ -n "$out" ]; then
+		echo "$out" | sort -u
+	else
+		echo "192.168.1.1"
+	fi
+}
+
+lan_primary_ip() {
+	lan_ipv4_addrs | head -n1
+}
+
+# ---------------------------------------------------- local transparent JB --
+jb_enabled() {
+	case "$(cfg jb_host_enabled 0)" in 1|on|true) echo 1 ;; *) echo 0 ;; esac
+}
+
+jb_mode() {
+	case "$(cfg jb_host_mode auto)" in
+		elnino) echo elnino ;;
+		relapse) echo relapse ;;
+		*) echo auto ;;
+	esac
+}
+
+jb_root() {
+	local r
+	r="$(cfg jb_host_root "$JB_DEFAULT_ROOT")"
+	[ -n "$r" ] && echo "$r" || echo "$JB_DEFAULT_ROOT"
+}
+
+jb_http_port() {
+	local p
+	p="$(cfg jb_host_http_port 18080)"
+	case "$p" in ''|*[!0-9]*) p=18080 ;; esac
+	if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ]; then p=18080; fi
+	echo "$p"
+}
+
+jb_https_port() {
+	local p hp
+	hp="$(jb_http_port)"
+	p="$(cfg jb_host_https_port 18443)"
+	case "$p" in ''|*[!0-9]*) p=18443 ;; esac
+	if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ] || [ "$p" = "$hp" ]; then p=18443; fi
+	[ "$p" = "$hp" ] && p=18444
+	echo "$p"
+}
+
+is_jb_domain() {
+	case " $JB_DOMAINS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+jb_pid_matches() { # $1=pid $2=cmdline_marker
+	[ -n "$1" ] && [ -r "/proc/$1/cmdline" ] || return 1
+	tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Fq "$2"
+}
+
+jb_find_pid() { # $1=pidfile $2=cmdline_marker
+	local pid p
+	if [ -f "$1" ]; then
+		pid="$(cat "$1" 2>/dev/null)"
+		if jb_pid_matches "$pid" "$2"; then
+			echo "$pid"
+			return 0
+		fi
+	fi
+	for p in /proc/[0-9]*; do
+		pid="${p#/proc/}"
+		if jb_pid_matches "$pid" "$2"; then
+			echo "$pid" > "$1" 2>/dev/null
+			echo "$pid"
+			return 0
+		fi
+	done
+	return 1
+}
+
+jb_uhttpd_running() { # $1=pidfile $2=cmdline_marker
+	jb_find_pid "$1" "$2" >/dev/null 2>&1
+}
+
+jb_uhttpd_stop() { # $1=pidfile $2=cmdline_marker
+	local pid p i
+	for p in /proc/[0-9]*; do
+		pid="${p#/proc/}"
+		if jb_pid_matches "$pid" "$2"; then
+			kill "$pid" 2>/dev/null
+			i=0
+			while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do
+				sleep 1
+				i=$((i + 1))
+			done
+			kill -9 "$pid" 2>/dev/null
+		fi
+	done
+	rm -f "$1"
+}
+
+jb_cert_expiry() {
+	[ -r "$JB_CERT_FILE" ] || return 0
+	openssl x509 -in "$JB_CERT_FILE" -noout -enddate 2>/dev/null | sed 's/^notAfter=//'
+}
+
+jb_cert_valid() { # $1=lan_ip
+	local txt
+	[ -s "$JB_CERT_FILE" ] && [ -s "$JB_KEY_FILE" ] || return 1
+	command -v openssl >/dev/null 2>&1 || return 0
+	txt="$(openssl x509 -in "$JB_CERT_FILE" -noout -text 2>/dev/null)" || return 1
+	echo "$txt" | grep -Fq "manuals.playstation.net" || return 1
+	echo "$txt" | grep -Fq "IP Address:$1" || return 1
+	openssl x509 -in "$JB_CERT_FILE" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+	return 0
+}
+
+jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
+	local force="${1:-0}" lan_ip="${2:-$(lan_primary_ip)}" san d
+	if [ "$force" != "1" ] && jb_cert_valid "$lan_ip"; then
+		return 0
+	fi
+	command -v openssl >/dev/null 2>&1 || { log "ERROR: openssl not found for jb-host cert"; return 1; }
+	mkdir -p "$JB_CERT_DIR"
+	chmod 700 "$JB_CERT_DIR"
+	san=""
+	for d in $JB_DOMAINS; do
+		san="${san:+$san,}DNS:$d"
+	done
+	san="${san},IP:$lan_ip"
+	if openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+		-keyout "$JB_KEY_FILE.tmp" -out "$JB_CERT_FILE.tmp" \
+		-subj "/CN=ps5block-jb.home.arpa/O=QWRT ps5block" \
+		-addext "subjectAltName=$san" \
+		-addext "basicConstraints=CA:FALSE" \
+		-addext "keyUsage=digitalSignature,keyEncipherment" \
+		-addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1; then
+		chmod 600 "$JB_KEY_FILE.tmp"
+		chmod 644 "$JB_CERT_FILE.tmp"
+		mv "$JB_KEY_FILE.tmp" "$JB_KEY_FILE"
+		mv "$JB_CERT_FILE.tmp" "$JB_CERT_FILE"
+		log "jb-host TLS cert generated (SAN: $san)"
+		return 0
+	fi
+	rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
+	log "ERROR: failed to generate jb-host TLS cert"
+	return 1
+}
+
+jb_host_stop() {
+	jb_uhttpd_stop "$JB_HTTP_PID" "$JB_HTTP_STAGE"
+	jb_uhttpd_stop "$JB_HTTPS_PID" "$JB_HTTPS_STAGE"
+	rm -rf "$JB_HTTP_STAGE" "$JB_HTTPS_STAGE" "$JB_ENV_FILE" "$JB_SIG_FILE"
+}
+
+jb_host_sync() {
+	local lan_ip http_port https_port root mode cert_fp sig old_sig need_restart=0 item ip bind_http bind_https
+	if [ "$(cfg enabled 0)" != "1" ] || [ "$(jb_enabled)" != "1" ]; then
+		jb_host_stop
+		return 0
+	fi
+
+	lan_ip="$(lan_primary_ip)"
+	http_port="$(jb_http_port)"
+	https_port="$(jb_https_port)"
+	root="$(jb_root)"
+	mode="$(jb_mode)"
+
+	if [ ! -r "$root/index.html" ]; then
+		log "WARN: jb-host root not ready: $root/index.html"
+		jb_host_stop
+		return 1
+	fi
+	if [ ! -x "$JB_CGI_DIR/jb-http" ] || [ ! -x "$JB_CGI_DIR/jb-https" ]; then
+		log "WARN: jb-host CGI handlers missing in $JB_CGI_DIR"
+		jb_host_stop
+		return 1
+	fi
+	if ! jb_ensure_cert 0 "$lan_ip"; then
+		jb_host_stop
+		return 1
+	fi
+
+	mkdir -p "$STATE_DIR" "$JB_HTTP_STAGE/cgi-bin" "$JB_HTTPS_STAGE/cgi-bin"
+	cat > "$JB_ENV_FILE.tmp" <<EOF
+JB_ROOT='$root'
+JB_MODE='$mode'
+JB_LAN_IP='$lan_ip'
+JB_HTTP_PORT='$http_port'
+JB_HTTPS_PORT='$https_port'
+EOF
+	mv "$JB_ENV_FILE.tmp" "$JB_ENV_FILE"
+
+	# Stage HTTP docroot with symlinks to static assets (exclude netstart so GET/POST both hit CGI)
+	ln -snf "$JB_CGI_DIR/jb-http" "$JB_HTTP_STAGE/cgi-bin/jb-http"
+	for item in elnino relapse hb.js index.html; do
+		if [ -e "$root/$item" ]; then
+			ln -snf "$root/$item" "$JB_HTTP_STAGE/$item"
+		else
+			rm -f "$JB_HTTP_STAGE/$item"
+		fi
+	done
+	ln -snf "$JB_CGI_DIR/jb-https" "$JB_HTTPS_STAGE/cgi-bin/jb-https"
+
+	cert_fp="$(sha256sum "$JB_CERT_FILE" "$JB_KEY_FILE" 2>/dev/null | tr '\n' ';')"
+	sig="$lan_ip|$http_port|$https_port|$root|$cert_fp"
+	old_sig="$(cat "$JB_SIG_FILE" 2>/dev/null)"
+
+	if [ "$sig" != "$old_sig" ] || ! jb_uhttpd_running "$JB_HTTP_PID" "$JB_HTTP_STAGE" || ! jb_uhttpd_running "$JB_HTTPS_PID" "$JB_HTTPS_STAGE"; then
+		need_restart=1
+	fi
+
+	if [ "$need_restart" = "1" ]; then
+		jb_uhttpd_stop "$JB_HTTP_PID" "$JB_HTTP_STAGE"
+		jb_uhttpd_stop "$JB_HTTPS_PID" "$JB_HTTPS_STAGE"
+		# Bind strictly on loopback + LAN IPv4 (never WAN)
+		bind_http="-p 127.0.0.1:$http_port"
+		bind_https="-s 127.0.0.1:$https_port"
+		for ip in $(lan_ipv4_addrs); do
+			bind_http="$bind_http -p $ip:$http_port"
+			bind_https="$bind_https -s $ip:$https_port"
+		done
+		# shellcheck disable=SC2086
+		/usr/sbin/uhttpd -f $bind_http -h "$JB_HTTP_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-http </dev/null >/dev/null 2>&1 &
+		echo $! > "$JB_HTTP_PID"
+		# shellcheck disable=SC2086
+		/usr/sbin/uhttpd -f $bind_https -C "$JB_CERT_FILE" -K "$JB_KEY_FILE" -h "$JB_HTTPS_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-https </dev/null >/dev/null 2>&1 &
+		echo $! > "$JB_HTTPS_PID"
+		printf '%s\n' "$sig" > "$JB_SIG_FILE"
+		log "jb-host uhttpd started (HTTP $lan_ip:$http_port, HTTPS $lan_ip:$https_port, mode=$mode)"
+	fi
+	return 0
+}
+
+# ----------------------------------------------------------------- dnsmasq --
+dnsmasq_sections() { uci -q show dhcp | sed -n "s/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p"; }
+
+# effective list of blocked domains: a shipped preset (updates|all) plus any
+# domains the user added by hand; "custom" uses only the user's list.
+effective_domains() {
+	{
+		case "$(cfg blocklist all)" in
+			all)    grep -vE '^[[:space:]]*(#|$)' "$SHARE/domains.all" 2>/dev/null ;;
+			custom) ;;
+			*)      grep -vE '^[[:space:]]*(#|$)' "$SHARE/domains.updates" 2>/dev/null ;;
+		esac
+		uci -q get ps5block.main.domain | tr ' ' '\n'
+	} | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\*\.//' | grep -vE '^(\*\.|\*|$)'
+}
+
+dns_sync() { # $1 = 1 to install entries, 0 to remove
+	local want="" have s d cur changed=0
+	[ "$1" = "1" ] && [ "$(layer dns_block)" = "1" ] && \
+		want="$(effective_domains | grep -E '[a-z]' | sort -u | tr '\n' ' ')"
+	have="$(cat "$DNS_STATE" 2>/dev/null)"
+	for s in $(dnsmasq_sections); do
+		cur=" $(uci -q get "dhcp.$s.address") "
+		for d in $have; do
+			case " $want " in *" $d "*) continue ;; esac
+			case "$cur" in *" /$d/ "*) uci -q del_list "dhcp.$s.address=/$d/"; changed=1 ;; esac
+		done
+		for d in $want; do
+			case "$cur" in *" /$d/ "*) ;; *) uci add_list "dhcp.$s.address=/$d/"; changed=1 ;; esac
+		done
+	done
+	# /etc is on flash: write the state file only when it changes
+	if [ -z "$want" ]; then rm -f "$DNS_STATE"
+	elif [ "$want" != "$have" ]; then echo "$want" > "$DNS_STATE"; fi
+	if [ "$changed" = "1" ]; then
+		uci commit dhcp
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		log "dnsmasq updated"
+	fi
+}
+
+dns_entry_present() {
+	local s d
+	d="$(effective_domains | grep -E '[a-z]' | head -n1)"
+	[ -n "$d" ] || return 1
+	for s in $(dnsmasq_sections); do
+		case " $(uci -q get "dhcp.$s.address") " in *" /$d/ "*) return 0 ;; esac
+	done
+	return 1
+}
+
+dns_test_host() { # host -> blocked | resolves | error
+	local out
+	out="$(nslookup "$1" 127.0.0.1 2>&1)"
+	if echo "$out" | grep -qiE "NXDOMAIN|can.t find|not found"; then echo blocked
+	elif echo "$out" | awk '/^Name:/ {f=1} f && /^Address/ {ok=1} END {exit !ok}'; then echo resolves
+	else echo error; fi
+}
+
+dns_test() { dns_test_host "$TEST_HOST"; }
+
+# --------------------------------------------------------------- OpenClash --
+oc_installed() { [ -x /etc/init.d/openclash ] || [ -f /etc/config/openclash ]; }
+
+oc_core_name() {
+	if pidof clash_meta >/dev/null 2>&1; then echo "clash_meta"
+	elif pidof clash >/dev/null 2>&1; then echo "clash"
+	else echo ""; fi
+}
+
+oc_core_rss_mb() {
+	local core pid kb
+	core="$(oc_core_name)"
+	[ -n "$core" ] || { echo 0; return; }
+	pid="$(pidof "$core" 2>/dev/null | awk '{print $1}')"
+	[ -n "$pid" ] && [ -r "/proc/$pid/status" ] || { echo 0; return; }
+	kb="$(awk '/^VmRSS:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null)"
+	case "$kb" in ''|*[!0-9]*) echo 0 ;; *) echo $(( (kb + 512) / 1024 )) ;; esac
+}
+
+oc_running() {
+	[ -n "$(oc_core_name)" ] && return 0
+	return 1
+}
+
+oc_uci() { uci -q get "openclash.config.$1"; }
+
+oc_nft_set_elems() {
+	nft list set inet fw4 "$1" 2>/dev/null | sed -n '/elements/,/}/p' \
+		| tr ',{}=' '\n\n\n\n' | awk '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 ~ /^[0-9a-fA-F:.\/]+$/) print tolower($0) }'
+}
+
+oc_chain_pkt_sum() { # $1=chain_text $2=awk_pattern
+	echo "$1" | awk -v pat="$2" '
+		$0 ~ pat {
+			if (match($0, /packets [0-9]+/)) s += substr($0, RSTART + 8, RLENGTH - 8)
+		}
+		END { print s + 0 }'
+}
+
+oc_dnsmasq_forwards_to() { # $1=dns_port
+	local p="$1" f
+	[ -n "$p" ] || return 1
+	for f in /tmp/etc/dnsmasq.conf.* /etc/dnsmasq.conf; do
+		[ -r "$f" ] || continue
+		grep -qE "^server=127\.0\.0\.1#${p}$" "$f" 2>/dev/null && return 0
+	done
+	return 1
+}
+
+# --------------------------------------------------------------- SSR Plus+ --
+ssr_installed() { [ -x /etc/init.d/shadowsocksr ]; }
+
+ssr_running() {
+	nft list tables 2>/dev/null | grep -qiE '^table .* ss_spec$' && return 0
+	pidof ssr-redir >/dev/null 2>&1 && return 0
+	return 1
+}
+
+ssr_lan_mode() { uci -q get shadowsocksr.@access_control[0].lan_ac_mode; }
+ssr_lan_ips() { uci -q get shadowsocksr.@access_control[0].lan_ac_ips; }
+
+ssr_ip_proxied() { # ip -> 0 if routed through SSR Plus+ proxy, 1 otherwise
+	local ip="$1" m ips
+	ssr_running || return 1
+	m="$(ssr_lan_mode)"
+	ips=" $(ssr_lan_ips) "
+	case "$m" in
+		w) case "$ips" in *" $ip "*) return 0 ;; *) return 1 ;; esac ;;
+		b) case "$ips" in *" $ip "*) return 1 ;; *) return 0 ;; esac ;;
+		*) return 0 ;;
+	esac
+}
+
+# ------------------------------------------------------------------ nftables --
+nft_set() { # name type "elements"
+	if [ -n "$3" ]; then
+		printf '\tset %s {\n\t\ttype %s\n\t\telements = { %s }\n\t}\n' "$1" "$2" "$3"
+	else
+		printf '\tset %s {\n\t\ttype %s\n\t}\n' "$1" "$2"
+	fi
+}
+
+# optional: DNS servers the console is forced onto (instead of the router's
+# dnsmasq). One per line, validated IPv4/IPv6. Empty = router.
+dns_servers() {
+	uci -q get ps5block.main.dns_server | tr ' ' '\n' | awk 'NF' | while read -r s; do
+		echo "$s" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && { echo "$s"; continue; }
+		echo "$s" | grep -qE '^[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}$' && echo "$s"
+	done
+}
+
+dns_forwarder_stop() {
+	local pid i=0
+	if [ -f "$DNS_FWD_PID" ]; then
+		pid="$(cat "$DNS_FWD_PID" 2>/dev/null)"
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			kill "$pid" 2>/dev/null
+			while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+				sleep 0.1 2>/dev/null || sleep 1
+				i=$((i + 1))
+			done
+			kill -9 "$pid" 2>/dev/null
+		fi
+		rm -f "$DNS_FWD_PID"
+	fi
+	rm -f "$DNS_FWD_CONF"
+}
+
+dns_forwarder_sync() {
+	local srvs s d jb_on lan_ip ip need_restart=0
+	srvs="$(dns_servers)"
+	jb_on="$(jb_enabled)"
+	if [ "$(cfg enabled 0)" != "1" ]; then
+		dns_forwarder_stop
+		return 0
+	fi
+	if [ "$jb_on" != "1" ] && { [ "$(layer force_dns)" != "1" ] || [ -z "$srvs" ]; }; then
+		dns_forwarder_stop
+		return 0
+	fi
+
+	lan_ip="$(lan_primary_ip)"
+	mkdir -p "$STATE_DIR"
+	{
+		echo "port=$DNS_FWD_PORT"
+		echo "bind-interfaces"
+		echo "listen-address=127.0.0.1"
+		for ip in $(lan_ipv4_addrs); do
+			echo "listen-address=$ip"
+		done
+		echo "no-resolv"
+		echo "no-poll"
+		echo "no-hosts"
+		echo "cache-size=1000"
+		echo "pid-file=$DNS_FWD_PID"
+		if [ -n "$srvs" ]; then
+			for s in $srvs; do
+				echo "server=$s"
+			done
+		else
+			# Forward non-blocked, non-hijacked console queries to router main dnsmasq (:53 -> OpenClash :7874)
+			echo "server=127.0.0.1#53"
+		fi
+		if [ "$(layer dns_block)" = "1" ]; then
+			for d in $(effective_domains | grep -E '[a-z]' | sort -u); do
+				if [ "$jb_on" = "1" ] && is_jb_domain "$d"; then
+					continue
+				fi
+				echo "address=/$d/"
+			done
+		fi
+		if [ "$jb_on" = "1" ]; then
+			# Use host-record (not address=/) so AAAA returns NOERROR/NODATA instead of falling back to parent address=/playstation.net/ NXDOMAIN
+			for d in $JB_DOMAINS; do
+				echo "host-record=$d,$lan_ip"
+			done
+		fi
+	} > "$DNS_FWD_CONF.tmp"
+
+	if [ ! -f "$DNS_FWD_PID" ] || ! kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null; then
+		need_restart=1
+	elif ! cmp -s "$DNS_FWD_CONF.tmp" "$DNS_FWD_CONF"; then
+		need_restart=1
+	fi
+
+	if [ "$need_restart" = "1" ]; then
+		dns_forwarder_stop
+		mv "$DNS_FWD_CONF.tmp" "$DNS_FWD_CONF"
+		if command -v dnsmasq >/dev/null 2>&1; then
+			dnsmasq -C "$DNS_FWD_CONF" >/dev/null 2>&1
+			log "dns forwarder started on port $DNS_FWD_PORT (jb_host=$jb_on)"
+		elif [ -x /usr/sbin/dnsmasq ]; then
+			/usr/sbin/dnsmasq -C "$DNS_FWD_CONF" >/dev/null 2>&1
+			log "dns forwarder started on port $DNS_FWD_PORT (jb_host=$jb_on)"
+		fi
+	else
+		rm -f "$DNS_FWD_CONF.tmp"
+	fi
+}
+
+build_ruleset() {
+	local mode match match_in rep_match has_v6 has_in_match devs macs cips rmacs jips u4 u6 d4 d6 strict srvs ext dp jb_on jb_hp jb_hsp
+	mode="$(cfg mode ip)"
+	devs="$(lan_devices | awk '{ printf "%s\"%s\"", (n++ ? ", " : ""), $0 }')"
+	[ -n "$devs" ] || devs='"br-lan"'
+	macs=""; cips=""; rmacs=""; jips=""
+	[ "$mode" = "mac" ] && macs="$(active_macs | join_comma)"
+	[ "$mode" = "ip" ] && cips="$(active_ips | join_comma)"
+	if [ "$(cfg repeater_block 0)" = "1" ] && [ "$mode" != "global" ]; then
+		rmacs="$(active_repeater_macs | join_comma)"
+	fi
+	jb_on="$(jb_enabled)"
+	jb_hp="$(jb_http_port)"
+	jb_hsp="$(jb_https_port)"
+	[ "$jb_on" = "1" ] && jips="$(lan_ipv4_addrs | join_comma)"
+	d4="$(echo $DOH4 | tr ' ' '\n' | join_comma)"
+	d6="$(echo $DOH6 | tr ' ' '\n' | join_comma)"
+	u4="$(cat "$STATE_DIR/upd4" 2>/dev/null)"
+	u6="$(cat "$STATE_DIR/upd6" 2>/dev/null)"
+	strict="$(strict_mode)"
+	rep_match="iifname @lan_if ether saddr @repeater_macs"
+
+	has_v6=1
+	has_in_match=1
+	case "$mode" in
+		ip)
+			match="iifname @lan_if ip saddr @console_ips"
+			match_in="oifname @lan_if ip daddr @console_ips"
+			has_v6=0
+			;;
+		mac)
+			match="iifname @lan_if ether saddr @consoles"
+			match_in=""
+			has_in_match=0
+			;;
+		*)
+			match="iifname @lan_if"
+			match_in="oifname @lan_if"
+			;;
+	esac
+
+	echo "table inet $TABLE"
+	echo "delete table inet $TABLE"
+	echo "table inet $TABLE {"
+	nft_set lan_if ifname "$devs"
+	nft_set consoles ether_addr "$macs"
+	nft_set console_ips ipv4_addr "$cips"
+	nft_set repeater_macs ether_addr "$rmacs"
+	nft_set jb_router_ips ipv4_addr "$jips"
+	nft_set doh4 ipv4_addr "$d4"
+	nft_set doh6 ipv6_addr "$d6"
+	nft_set upd4 ipv4_addr "$u4"
+	nft_set upd6 ipv6_addr "$u6"
+	echo ""
+	# NAT prerouting at -160 runs before OpenClash (-150/-100), fw4 dstnat (-100), and SSR Plus+ ss_spec (0)
+	echo "	chain dns_redirect {"
+	echo "		type nat hook prerouting priority -160; policy accept;"
+	ext="meta l4proto { tcp, udp } th dport 53 fib daddr type != local"
+	dp="meta l4proto { tcp, udp } th dport 53"
+	srvs="$(dns_servers)"
+	if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
+		if [ "$jb_on" = "1" ]; then
+			echo "		$match $dp counter redirect to :$DNS_FWD_PORT comment \"force_dns\""
+			# Keep repeater shield devices on main dnsmasq (:53) so non-PS5 clients are not hijacked
+			if [ -n "$rmacs" ]; then
+				if [ -z "$srvs" ]; then
+					echo "		$rep_match $ext counter redirect to :53 comment \"rep_force_dns\""
+				else
+					echo "		$rep_match $dp counter redirect to :$DNS_FWD_PORT comment \"rep_force_dns\""
+				fi
+			fi
+		elif [ -z "$srvs" ]; then
+			echo "		$match $ext counter redirect to :53 comment \"force_dns\""
+			[ -n "$rmacs" ] && echo "		$rep_match $ext counter redirect to :53 comment \"rep_force_dns\""
+		else
+			echo "		$match $dp counter redirect to :$DNS_FWD_PORT comment \"force_dns\""
+			[ -n "$rmacs" ] && echo "		$rep_match $dp counter redirect to :$DNS_FWD_PORT comment \"rep_force_dns\""
+		fi
+	elif [ "$jb_on" = "1" ]; then
+		echo "		$match meta l4proto { tcp, udp } th dport 53 fib daddr type local counter redirect to :$DNS_FWD_PORT comment \"jb_dns_local\""
+	fi
+	if [ "$jb_on" = "1" ]; then
+		echo "		$match ip daddr @jb_router_ips tcp dport 80 counter redirect to :$jb_hp comment \"jb_http\""
+		echo "		$match ip daddr @jb_router_ips tcp dport 443 counter redirect to :$jb_hsp comment \"jb_https\""
+	fi
+	echo "	}"
+	# Filter prerouting at -170 runs before NAT (-160), fw4, and SSR Plus+
+	echo "	chain block {"
+	echo "		type filter hook prerouting priority -170; policy accept;"
+	if [ "$strict" = "1" ]; then
+		echo "		$match meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter drop comment \"dns_strict\""
+		[ -n "$rmacs" ] && echo "		$rep_match meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter drop comment \"rep_dns_strict\""
+	elif [ "$(layer force_dns)" = "1" ]; then
+		if [ -z "$srvs" ] && [ "$jb_on" != "1" ]; then
+			echo "		$match meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_pkts\""
+			[ -n "$rmacs" ] && echo "		$rep_match meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_pkts\""
+		else
+			echo "		$match meta l4proto { tcp, udp } th dport 53 counter comment \"force_dns_pkts\""
+			if [ -n "$rmacs" ]; then
+				if [ -z "$srvs" ]; then
+					echo "		$rep_match meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_pkts\""
+				else
+					echo "		$rep_match meta l4proto { tcp, udp } th dport 53 counter comment \"rep_force_dns_pkts\""
+				fi
+			fi
+		fi
+	fi
+	if [ "$(layer block_dot)" = "1" ]; then
+		echo "		$match meta l4proto { tcp, udp } th dport 853 counter drop comment \"dot\""
+		[ -n "$rmacs" ] && echo "		$rep_match meta l4proto { tcp, udp } th dport 853 counter drop comment \"rep_dot\""
+	fi
+	if [ "$(layer block_doh)" = "1" ]; then
+		echo "		$match ip daddr @doh4 meta l4proto { tcp, udp } th dport != 53 counter drop comment \"doh4\""
+		[ "$has_v6" = "1" ] && \
+			echo "		$match ip6 daddr @doh6 meta l4proto { tcp, udp } th dport != 53 counter drop comment \"doh6\""
+		if [ -n "$rmacs" ]; then
+			echo "		$rep_match ip daddr @doh4 meta l4proto { tcp, udp } th dport != 53 counter drop comment \"rep_doh4\""
+			echo "		$rep_match ip6 daddr @doh6 meta l4proto { tcp, udp } th dport != 53 counter drop comment \"rep_doh6\""
+		fi
+	fi
+	if [ "$(layer l3_block)" = "1" ]; then
+		echo "		$match ip daddr @upd4 counter drop comment \"l3_v4\""
+		if [ -n "$rmacs" ]; then
+			echo "		$rep_match ip daddr @upd4 counter drop comment \"rep_l3_v4\""
+			echo "		$rep_match ip6 daddr @upd6 counter drop comment \"rep_l3_v6\""
+		fi
+		if [ "$has_v6" = "1" ]; then
+			echo "		$match ip6 daddr @upd6 counter drop comment \"l3_v6\""
+		else
+			echo "		iifname @lan_if ip6 daddr @upd6 counter drop comment \"l3_v6_lan\""
+		fi
+	fi
+	echo "	}"
+	# Forward guard at -10: drops any leaked pre-existing external port-53 flow
+	# and immediately resets inbound packets of already-established L3 update downloads
+	echo "	chain forward_guard {"
+	echo "		type filter hook forward priority -10; policy accept;"
+	if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
+		echo "		$match meta l4proto { tcp, udp } th dport 53 counter drop comment \"force_dns_leak\""
+		[ -n "$rmacs" ] && echo "		$rep_match meta l4proto { tcp, udp } th dport 53 counter drop comment \"rep_force_dns_leak\""
+	fi
+	if [ "$(layer l3_block)" = "1" ] && [ "$has_in_match" = "1" ]; then
+		echo "		$match_in ip saddr @upd4 meta l4proto tcp counter reject with tcp reset comment \"l3_v4_in\""
+		echo "		$match_in ip saddr @upd4 counter drop comment \"l3_v4_in_drop\""
+		if [ "$has_v6" = "1" ]; then
+			echo "		$match_in ip6 saddr @upd6 meta l4proto tcp counter reject with tcp reset comment \"l3_v6_in\""
+			echo "		$match_in ip6 saddr @upd6 counter drop comment \"l3_v6_in_drop\""
+		else
+			echo "		oifname @lan_if ip6 saddr @upd6 meta l4proto tcp counter reject with tcp reset comment \"l3_v6_in_lan\""
+			echo "		oifname @lan_if ip6 saddr @upd6 counter drop comment \"l3_v6_in_drop_lan\""
+		fi
+	fi
+	echo "	}"
+	echo "}"
+}
+
+# Persist table inet ps5block for fw4 reload / router reboot (idempotent via table+delete+table)
+persist_ruleset() {
+	local dir="${FW4_PERSIST%/*}"
+	[ -d "$dir" ] || return 0
+	[ -s "$STATE_DIR/ruleset.nft" ] || return 0
+	{
+		echo "# Auto-generated by ps5block $VERSION — do not edit by hand"
+		cat "$STATE_DIR/ruleset.nft"
+	} > "$FW4_PERSIST.tmp" && mv "$FW4_PERSIST.tmp" "$FW4_PERSIST"
+}
+
+nft_counters() { # prints: comment packets
+	nft list table inet "$TABLE" 2>/dev/null | awk '
+		/comment "/ {
+			c = $0; sub(/.*comment "/, "", c); sub(/".*/, "", c)
+			p = 0; if (match($0, /packets [0-9]+/)) p = substr($0, RSTART + 8, RLENGTH - 8)
+			print c, p
+		}'
+}
+
+set_count() {
+	nft list set inet "$TABLE" "$1" 2>/dev/null | sed -n '/elements/,/}/p' \
+		| tr ',{}=' '\n\n\n\n' | grep -cE '^[[:space:]]*[0-9a-fA-F:.]+[[:space:]]*$'
+}
+
+# ---------------------------------------------------------------- refresh --
+# hostnames whose IPs go into the L3 drop set: always the update servers;
+# in "all" mode also PSN domains + PS5 game/patch download CDNs (minus L3_SKIP and jb-host domains).
+l3_hosts() {
+	local p r d jb_on
+	jb_on="$(jb_enabled)"
+	for p in $PREFIXES; do for r in $REGIONS; do echo "${p}${r}01.ps5.update.playstation.net"; done; done
+	if [ "$(cfg blocklist all)" = "all" ]; then
+		for d in $ALL_EXTRA_L3; do echo "$d"; done
+		effective_domains | grep -E '[a-z]' | while read -r d; do
+			case "$d" in *\**);; *)
+				if [ "$jb_on" = "1" ] && is_jb_domain "$d"; then continue; fi
+				case " $L3_SKIP " in *" $d "*) ;; *) echo "$d" ;; esac
+			;; esac
+		done
+	fi
+}
+
+resolve_updates() {
+	local tmp h srv t typed=0
+	tmp="$STATE_DIR/resolve.$$"
+	mkdir -p "$tmp"
+	# QWRT / BusyBox nslookup compatibility: only use -type when supported
+	nslookup --help 2>&1 | grep -q -- '-type' && typed=1
+	for h in $(l3_hosts | sort -u); do
+		(
+			for srv in $(cfg_resolvers); do
+				if [ "$typed" = "1" ]; then
+					for t in a aaaa; do
+						nslookup -type=$t "$h" "$srv" 2>/dev/null
+					done
+				else
+					nslookup "$h" "$srv" 2>/dev/null
+				fi
+			done | awk '/^Server:/ { f = 0; next } /^Name:/ { f = 1; next }
+				f && /^Address/ { sub(/^Address[ 0-9]*:[ \t]*/, ""); split($0, a, " "); print a[1] }' > "$tmp/$h"
+		) &
+	done
+	wait
+	cat "$tmp"/* 2>/dev/null | sort -u
+	rm -rf "$tmp"
+}
+
+cfg_resolvers() {
+	{ uci -q get ps5block.main.resolver | tr ' ' '\n'; printf '1.1.1.1\n8.8.8.8\n9.9.9.9\n'; } \
+		| awk 'NF && !seen[$0]++' | tr '\n' ' '
+}
+
+sync_consoles() {
+	local mode new old
+	[ "$(cfg enabled 0)" = "1" ] || return 0
+	if ! table_exists; then
+		do_apply
+		return $?
+	fi
+	mode="$(cfg mode ip)"
+	if [ "$mode" = "ip" ]; then
+		new="$(active_ips | join_comma)"
+		old="$(cat "$STATE_DIR/console_ips" 2>/dev/null)"
+		[ "$new" = "$old" ] && return 0
+		{
+			echo "flush set inet $TABLE console_ips"
+			[ -n "$new" ] && echo "add element inet $TABLE console_ips { $new }"
+		} | nft -f - && {
+			echo "$new" > "$STATE_DIR/console_ips"
+			build_ruleset > "$STATE_DIR/ruleset.nft"
+			persist_ruleset
+			flush_offload
+			log "console_ips: ${new:-none}"
+		}
+		return 0
+	elif [ "$mode" = "mac" ]; then
+		new="$(active_macs | join_comma)"
+		old="$(cat "$STATE_DIR/consoles" 2>/dev/null)"
+		[ "$new" = "$old" ] && return 0
+		{
+			echo "flush set inet $TABLE consoles"
+			[ -n "$new" ] && echo "add element inet $TABLE consoles { $new }"
+		} | nft -f - && {
+			echo "$new" > "$STATE_DIR/consoles"
+			build_ruleset > "$STATE_DIR/ruleset.nft"
+			persist_ruleset
+			flush_offload
+			log "consoles: ${new:-none}"
+		}
+		return 0
+	fi
+	return 0
+}
+
+do_refresh() {
+	local ips v4 v6
+	[ "$(cfg enabled 0)" = "1" ] || return 0
+	mkdir -p "$STATE_DIR"
+	if ! table_exists; then
+		do_apply
+	else
+		sync_consoles
+	fi
+	[ "$(layer l3_block)" = "1" ] || return 0
+	ips="$(resolve_updates)"
+	v4="$(echo "$ips" | valid_ip4 | join_comma)"
+	v6="$(echo "$ips" | valid_ip6 | join_comma)"
+	if [ -z "$v4$v6" ]; then
+		log "refresh: could not resolve update servers, keeping previous list"
+		return 0
+	fi
+	[ -n "$v4" ] || v4="$(cat "$STATE_DIR/upd4" 2>/dev/null)"
+	[ -n "$v6" ] || v6="$(cat "$STATE_DIR/upd6" 2>/dev/null)"
+	if [ "$v4" = "$(cat "$STATE_DIR/upd4" 2>/dev/null)" ] && [ "$v6" = "$(cat "$STATE_DIR/upd6" 2>/dev/null)" ] && \
+		[ -s "$STATE_DIR/refreshed" ]; then
+		date +%s > "$STATE_DIR/refreshed"
+		return 0
+	fi
+	if table_exists; then
+		if ! {
+			[ -n "$v4" ] && { echo "flush set inet $TABLE upd4"; echo "add element inet $TABLE upd4 { $v4 }"; }
+			[ -n "$v6" ] && { echo "flush set inet $TABLE upd6"; echo "add element inet $TABLE upd6 { $v6 }"; }
+		} | nft -f - 2>/dev/null; then
+			log "refresh: nft rejected the address list, keeping previous list"
+			return 1
+		fi
+	fi
+	[ -n "$v4" ] && echo "$v4" > "$STATE_DIR/upd4"
+	[ -n "$v6" ] && echo "$v6" > "$STATE_DIR/upd6"
+	date +%s > "$STATE_DIR/refreshed"
+	build_ruleset > "$STATE_DIR/ruleset.nft"
+	persist_ruleset
+	flush_offload
+	log "refresh: blocked server IP list: v4=$(echo "$v4" | tr ',' '\n' | grep -c .) v6=$(echo "$v6" | tr ',' '\n' | grep -c .)"
+}
+
+# public unicast IPv4 only (no private/CGNAT/fake-ip/multicast)
+valid_ip4() {
+	awk -F. 'NF == 4 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 {
+		if ($1 == 0 || $1 == 10 || $1 == 127 || $1 >= 224) next
+		if ($1 == 169 && $2 == 254) next
+		if ($1 == 172 && $2 >= 16 && $2 <= 31) next
+		if ($1 == 192 && $2 == 168) next
+		if ($1 == 198 && ($2 == 18 || $2 == 19)) next
+		if ($1 == 100 && $2 >= 64 && $2 <= 127) next
+		print }'
+}
+
+# global unicast IPv6 only, syntactically valid
+valid_ip6() {
+	awk '{
+		a = tolower($0)
+		if (a !~ /^[0-9a-f:]+$/) next
+		if (a ~ /:::/ || a ~ /^:[^:]/ || a ~ /[^:]:$/) next
+		n = gsub(/::/, "::", a); if (n > 1) next
+		g = split(a, p, ":"); groups = 0
+		for (i = 1; i <= g; i++) { if (length(p[i]) > 4) next; if (p[i] != "") groups++ }
+		if ((n == 0 && groups != 8) || groups > 7 && n == 1) next
+		if (a !~ /^[23]/) next
+		print a }'
+}
+
+# ------------------------------------------------------------------- cron --
+cron_sync() { # $1 = 1 install, 0 remove
+	local i want="" cur
+	if [ "$1" = "1" ]; then
+		i="$(interval)"
+		if [ "$i" -ge 60 ]; then want="$((i % 60)) */$(( i / 60 > 23 ? 23 : i / 60 )) * * *"; else want="*/$i * * * *"; fi
+		want="$want /usr/sbin/ps5block refresh >/dev/null 2>&1 $CRON_TAG"
+	fi
+	[ -f "$CRON_FILE" ] || { [ -n "$want" ] || return 0; mkdir -p "${CRON_FILE%/*}"; touch "$CRON_FILE"; }
+	cur="$(grep -F "$CRON_TAG" "$CRON_FILE")"
+	[ "$cur" = "$want" ] && return 0
+	{ grep -vF "$CRON_TAG" "$CRON_FILE"; [ -n "$want" ] && echo "$want"; } > "$CRON_FILE.ps5block"
+	mv "$CRON_FILE.ps5block" "$CRON_FILE"
+	[ -n "$want" ] && /etc/init.d/cron enable >/dev/null 2>&1
+	/etc/init.d/cron restart >/dev/null 2>&1
+}
+
+# ------------------------------------------------------------ apply / stop --
+do_apply() {
+	local mode
+	mkdir -p "$STATE_DIR"
+	rm -f "$STATE_DIR/error"
+	if [ "$(cfg enabled 0)" != "1" ]; then
+		do_teardown
+		return 0
+	fi
+	command -v nft >/dev/null 2>&1 || { echo "nft not found" > "$STATE_DIR/error"; log "ERROR: nft not found"; return 1; }
+
+	mode="$(cfg mode ip)"
+	dns_sync 1
+	dns_forwarder_sync
+	jb_host_sync || true
+	active_macs | join_comma > "$STATE_DIR/consoles"
+	active_ips | join_comma > "$STATE_DIR/console_ips"
+	if [ "$(cfg repeater_block 0)" = "1" ] && [ "$mode" != "global" ]; then
+		active_repeater_macs | join_comma > "$STATE_DIR/repeater_macs"
+	fi
+	build_ruleset > "$STATE_DIR/ruleset.nft"
+	if ! nft -f "$STATE_DIR/ruleset.nft" 2> "$STATE_DIR/error"; then
+		if [ -s "$STATE_DIR/upd4" ] || [ -s "$STATE_DIR/upd6" ]; then
+			log "rules rejected, retrying without cached update server list"
+			rm -f "$STATE_DIR/upd4" "$STATE_DIR/upd6" "$STATE_DIR/refreshed"
+			build_ruleset > "$STATE_DIR/ruleset.nft"
+			if ! nft -f "$STATE_DIR/ruleset.nft" 2> "$STATE_DIR/error"; then
+				log "ERROR: nftables failed: $(cat "$STATE_DIR/error")"
+				return 1
+			fi
+		else
+			log "ERROR: nftables failed: $(cat "$STATE_DIR/error")"
+			return 1
+		fi
+	fi
+	rm -f "$STATE_DIR/error"
+	persist_ruleset
+	flush_offload
+	cron_sync 1
+	case "$mode" in
+		ip)     log "enabled: mode=ip ips=$(cat "$STATE_DIR/console_ips") repeater_block=$(cfg repeater_block 0)" ;;
+		mac)    log "enabled: mode=mac consoles=$(cat "$STATE_DIR/consoles") repeater_block=$(cfg repeater_block 0)" ;;
+		global) log "enabled: mode=global" ;;
+	esac
+
+	if [ "$(layer l3_block)" = "1" ]; then
+		local age now last
+		now="$(date +%s)"; last="$(cat "$STATE_DIR/refreshed" 2>/dev/null || echo 0)"
+		age=$(( now - last ))
+		[ "$age" -gt $(( $(interval) * 60 )) ] && \
+			( QUIET=1 /usr/sbin/ps5block refresh >/dev/null 2>&1 & )
+	fi
+	return 0
+}
+
+do_stop() { # runtime only: remove nft table, persistence file, forwarder, and jb-host uhttpd
+	jb_host_stop
+	dns_forwarder_stop
+	rm -f "$FW4_PERSIST" "$FW4_PERSIST.tmp"
+	table_exists && nft delete table inet "$TABLE"
+	return 0
+}
+
+do_teardown() { # full: nft + persistence + dnsmasq entries + cron
+	do_stop
+	dns_sync 0
+	cron_sync 0
+	rm -f "$STATE_DIR/consoles" "$STATE_DIR/console_ips" "$STATE_DIR/repeater_macs" "$STATE_DIR/ruleset.nft"
+	log "disabled"
+}
+
+# ------------------------------------------------------------ console cfg --
+# console_set <mac_or_ip> <enabled:1|0|remove> [name] [ip]
+console_set() {
+	local target="$1" en="$2" name="$3" extra_ip="$4" mac="" ip="" i=0 found="" cm ci
+	if valid_mac "$target"; then
+		mac="$(echo "$target" | lower)"
+		valid_ip4_single "$extra_ip" && ip="$extra_ip"
+	elif valid_ip4_single "$target"; then
+		ip="$target"
+	elif [ -z "$target" ] || [ "$target" = "-" ]; then
+		valid_ip4_single "$extra_ip" && ip="$extra_ip"
+	fi
+	if [ -z "$mac" ] && [ -z "$ip" ]; then
+		echo "invalid MAC or IP: $1" >&2
+		return 1
+	fi
+	while uci -q get "ps5block.@console[$i]" >/dev/null 2>&1; do
+		cm="$(uci -q get "ps5block.@console[$i].mac" | lower)"
+		ci="$(uci -q get "ps5block.@console[$i].ip")"
+		if [ -n "$mac" ] && [ "$cm" = "$mac" ]; then found="$i"; break; fi
+		if [ -z "$mac" ] && [ -n "$ip" ] && [ "$ci" = "$ip" ]; then found="$i"; break; fi
+		i=$((i + 1))
+	done
+	if [ "$en" = "remove" ]; then
+		[ -n "$found" ] && uci delete "ps5block.@console[$found]"
+	else
+		if [ -z "$found" ]; then
+			uci add ps5block console >/dev/null
+			found=-1
+		fi
+		[ -n "$mac" ] && uci set "ps5block.@console[$found].mac=$mac"
+		[ -n "$ip" ] && uci set "ps5block.@console[$found].ip=$ip"
+		uci set "ps5block.@console[$found].enabled=${en:-1}"
+		[ -n "$name" ] && uci set "ps5block.@console[$found].name=$name"
+	fi
+	uci commit ps5block
+}
+
+# ---------------------------------------------------------------- payloads --
+payload_port() {
+	local p
+	p="$(cfg payload_port 9021)"
+	case "$p" in ''|*[!0-9]*) p=9021 ;; esac
+	{ [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; } || p=9021
+	echo "$p"
+}
+
+payload_ip() {
+	local t ip
+	t="$1"
+	if valid_ip4_single "$t"; then echo "$t"; return 0; fi
+	valid_mac "$t" || return 1
+	t="$(echo "$t" | lower)"
+	ip="$(mac_ip_map | awk -v m="$t" '$1 == m { print $2; exit }')"
+	[ -n "$ip" ] && echo "$ip"
+}
+
+payload_prepare() { mkdir -p "$PAYLOAD_DIR" && chmod 700 "$PAYLOAD_DIR"; }
+
+do_payload() { # <mac|ip> <filename in PAYLOAD_DIR>
+	local target="$1" name="$2" ip port file sz rc
+	[ -n "$target" ] && [ -n "$name" ] || { echo "usage: ps5block payload <mac|ip> <file>" >&2; return 2; }
+	name="$(basename "$name")"
+	file="$PAYLOAD_DIR/$name"
+	[ -f "$file" ] || { echo "payload not found: $name" >&2; return 2; }
+	ip="$(payload_ip "$target")" || { echo "invalid target: $target" >&2; rm -f "$file"; return 2; }
+	[ -n "$ip" ] || { echo "no IP for $target (turn the console on / check DHCP leases)" >&2; rm -f "$file"; return 3; }
+	command -v nc >/dev/null 2>&1 || { echo "nc not found" >&2; rm -f "$file"; return 1; }
+	port="$(payload_port)"
+	if [ "${PS5BLOCK_SKIP_PORTCHECK:-0}" != "1" ]; then
+		if ! port_open "$ip" "$port"; then
+			echo "port $ip:$port closed, not sending (start the loader on the console, or set PS5BLOCK_SKIP_PORTCHECK=1)" >&2
+			rm -f "$file"
+			log "payload '$name' not sent: $ip:$port closed; removed from router"
+			return 4
+		fi
+	fi
+	sz="$(wc -c < "$file" 2>/dev/null)"
+	log "sending payload '$name' ($sz bytes) to $ip:$port"
+	nc_to "${PS5BLOCK_NC_TIMEOUT:-15}" "$ip" "$port" < "$file"
+	rc=$?
+	case "$rc" in 124|137|143) rc=0 ;; esac
+	rm -f "$file"
+	if [ "$rc" = 0 ]; then log "payload '$name' sent to $ip:$port, removed from router"
+	else log "payload '$name' to $ip:$port failed (rc=$rc), removed from router"; fi
+	return $rc
+}
+
+nc_to() {
+	if command -v timeout >/dev/null 2>&1; then timeout "$1" nc "$2" "$3"
+	else nc "$2" "$3"; fi
+}
+
+port_open() {
+	local rc
+	nc_to "${PS5BLOCK_NC_TIMEOUT:-4}" "$1" "$2" </dev/null >/dev/null 2>&1
+	rc=$?
+	case "$rc" in 0|124|137|143) return 0 ;; *) return 1 ;; esac
+}
+
+payload_check_json() {
+	local target="$1" ip port status rc
+	ip="$(payload_ip "$target" 2>/dev/null)"
+	port="$(payload_port)"
+	if [ -z "$ip" ]; then status=no_ip; rc=3
+	elif port_open "$ip" "$port"; then status=open; rc=0
+	else status=closed; rc=1; fi
+	json_init
+	json_add_string status "$status"
+	json_add_string ip "${ip:-}"
+	json_add_int port "$port"
+	json_dump
+	return $rc
+}
+
+payloads_json() {
+	local f
+	json_init
+	json_add_int port "$(payload_port)"
+	json_add_array payloads
+	for f in "$PAYLOAD_DIR"/*; do
+		[ -f "$f" ] || continue
+		json_add_object
+		json_add_string name "$(basename "$f")"
+		json_add_int size "$(wc -c < "$f")"
+		json_close_object
+	done
+	json_close_array
+	json_dump
+}
+
+# --------------------------------------------------------- live activity --
+# Parse active conntrack entries for watched console IPv4s (top 20)
+# prints: proto|src|dst|dport|reply_src|redirected|blocked_ip|packets|bytes|ttl|state
+console_activity() {
+	local watch_ips="$1" upd4
+	[ -r "$CONNTRACK" ] || return 0
+	[ -n "$watch_ips" ] || return 0
+	upd4="$(cat "$STATE_DIR/upd4" 2>/dev/null | tr -d ' ')"
+	awk -v wips="$watch_ips" -v u4="$upd4" '
+	BEGIN {
+		n = split(wips, a, " ")
+		for (i = 1; i <= n; i++) if (a[i] != "") watch[a[i]] = 1
+		m = split(u4, b, ",")
+		for (i = 1; i <= m; i++) if (b[i] != "") blk[b[i]] = 1
+	}
+	$1 == "ipv4" {
+		proto = $3; ttl = $5
+		osrc = ""; odst = ""; odport = ""; opkts = 0; obytes = 0
+		rsrc = ""; rpkts = 0; rbytes = 0; st = ""
+		for (i = 6; i <= NF; i++) {
+			if ($i ~ /^(ESTABLISHED|SYN_SENT|SYN_RECV|FIN_WAIT|TIME_WAIT|CLOSE|CLOSE_WAIT|LAST_ACK)$/) st = $i
+			else if ($i == "[ASSURED]" && st == "") st = "ASSURED"
+			else if ($i == "[UNREPLIED]" && st == "") st = "UNREPLIED"
+			else if (substr($i, 1, 4) == "src=") {
+				v = substr($i, 5)
+				if (osrc == "") osrc = v; else if (rsrc == "") rsrc = v
+			} else if (substr($i, 1, 4) == "dst=") {
+				v = substr($i, 5)
+				if (odst == "") odst = v
+			} else if (substr($i, 1, 6) == "dport=") {
+				v = substr($i, 7)
+				if (odport == "") odport = v
+			} else if (substr($i, 1, 8) == "packets=") {
+				v = substr($i, 9) + 0
+				if (opkts == 0) opkts = v; else rpkts = v
+			} else if (substr($i, 1, 6) == "bytes=") {
+				v = substr($i, 7) + 0
+				if (obytes == 0) obytes = v; else rbytes = v
+			}
+		}
+		if (!(osrc in watch)) next
+		if (odst ~ /^(224\.|239\.|255\.)/) next
+		redir = (odport == "53" && rsrc != "" && rsrc != odst) ? 1 : 0
+		isblk = (odst in blk) ? 1 : 0
+		if (st == "") st = "-"
+		printf "%d|%010d|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%s\n", \
+			redir, opkts, proto, osrc, odst, odport, (rsrc == "" ? "-" : rsrc), redir, isblk, opkts, rbytes, ttl, st
+	}' "$CONNTRACK" | sort -r | head -n 20 | cut -d'|' -f3-
+}
+
+# ------------------------------------------------------------------ status --
+status_json() {
+	local mode enabled applied m4 m6 tmp_det tmp_man tmp_clients tmp_map act_m act_i
+	mode="$(cfg mode ip)"; enabled="$(cfg enabled 0)"
+	applied=0; table_exists && applied=1
+
+	json_init
+	json_add_string version "$VERSION"
+	json_add_boolean enabled "$enabled"
+	json_add_string mode "$mode"
+	json_add_boolean autodetect "$(cfg autodetect 1)"
+	json_add_int payload_port "$(payload_port)"
+	json_add_boolean applied "$applied"
+	json_add_boolean persisted "$([ -s "$FW4_PERSIST" ] && echo 1 || echo 0)"
+	json_add_string error "$(head -c 400 "$STATE_DIR/error" 2>/dev/null)"
+
+	tmp_det="$(detect_consoles)"
+	tmp_man="$(manual_consoles)"
+	tmp_clients="$(known_clients)"
+	tmp_map="$(mac_ip_map)"
+	act_m=" $(active_macs | tr '\n' ' ') "
+	act_i=" $(active_ips | tr '\n' ' ') "
+	json_add_int detected "$(echo "$tmp_det" | grep -c .)"
+
+	local merged watch_ips=""
+	merged="$({
+		echo "$tmp_map" | awk 'NF >= 2 { print "MAP|" $1 "|" $2 }'
+		echo "$tmp_clients" | awk 'NF >= 6 { print "C|" $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6 }'
+		echo "$tmp_det" | awk 'NF >= 7 { print "D|" $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 }'
+		echo "$tmp_man" | awk 'NF { print "M|" $0 }'
+	} | awk -F'|' '
+		$1 == "MAP" { m2i[$2] = $3 }
+		$1 == "C" {
+			cm = $2; cip = $3; ch = $4; con = $5; cam = $6; csh = $7
+			if (cip != "-") {
+				ip_on[cip] = con; ip_h[cip] = ch; ip_am[cip] = cam; ip_sh[cip] = csh
+				if (cm != "-") ip_m[cip] = cm
+			}
+			if (cm != "-") {
+				if (!(cm in m_ip) && cip != "-") m_ip[cm] = cip
+				if (con == "1" && csh == "0") m_on[cm] = 1
+				if (ch != "" && ch != "*") m_h[cm] = ch
+			}
+		}
+		$1 == "D" {
+			m = $2; ip = $3; h = $4; how_d = $5; on_d = $6; am_d = $7; sh_d = $8
+			k = (m != "-" ? m : "ip:" ip)
+			if (!(k in s)) { s[k] = 1; o[++n] = k }
+			mac_k[k] = m; ip_k[k] = ip; h_k[k] = h; how_k[k] = how_d
+			on_k[k] = on_d; am_k[k] = am_d; sh_k[k] = sh_d
+		}
+		$1 == "M" {
+			m = $2; ip = $3; men_m = $4; nm = $5
+			k = (m != "-" ? m : "ip:" ip)
+			if (!(k in s)) { s[k] = 1; o[++n] = k }
+			if (m != "-") mac_k[k] = m
+			else if (!(k in mac_k)) mac_k[k] = "-"
+			if (ip != "-") ip_k[k] = ip
+			man_k[k] = 1; men_k[k] = men_m; name_k[k] = nm
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				k = o[i]
+				m = (mac_k[k] == "" ? "-" : mac_k[k])
+				ip = ip_k[k]
+				if ((ip == "" || ip == "-") && m != "-") {
+					if (m in m2i) ip = m2i[m]
+					else if (m in m_ip) ip = m_ip[m]
+				}
+				if (ip == "") ip = "-"
+				h = h_k[k]
+				if ((h == "" || h == "*") && ip != "-" && ip_h[ip] != "") h = ip_h[ip]
+				if ((h == "" || h == "*") && m != "-" && m_h[m] != "") h = m_h[m]
+				if (h == "") h = "*"
+				on = 0
+				if (ip != "-" && ip_on[ip] == "1") on = 1
+				else if (m != "-" && m_on[m] == 1) on = 1
+				else if (on_k[k] == "1") on = 1
+				am = (ip != "-" && ip_am[ip] != "" ? ip_am[ip] : (am_k[k] == "" ? "-" : am_k[k]))
+				sh = 0
+				if (ip != "-" && ip_sh[ip] == "1") sh = 1
+				else if (sh_k[k] == "1") sh = 1
+				else if (m != "-" && am != "-" && m != am) sh = 1
+				printf "%s|%s|%s|%s|%d|%d|%s|%s|%s|%d\n", \
+					m, ip, h, how_k[k], on, (man_k[k] ? 1 : 0), (men_k[k] == "" ? "1" : men_k[k]), name_k[k], am, sh
+			}
+		}')"
+
+	# Inspect OpenClash early so console entries can carry per-console routing status
+	local oc_inst=0 oc_run=0 oc_core="" oc_rss=0 oc_en_mode="" oc_proxy_mode=""
+	local oc_v6_en=0 oc_v6_mode="" oc_v6_dns=0 oc_dns_redir="" oc_dns_port="7874" oc_lan_ac=""
+	local oc_ch_v4="" oc_ch_v6="" oc_ch_m4="" oc_ch_m6="" oc_ch_dstnat=""
+	local oc_has_v4=0 oc_has_v6=0 oc_has_m4=0 oc_has_m6=0
+	local oc_has_dns_v4=0 oc_has_dns_v6=0 oc_dns_v4_pkts=0 oc_dns_v6_pkts=0
+	local oc_byp_tcp_pkts=0 oc_byp_udp_pkts=0
+	local oc_black_ips_nft="" oc_white_ips_nft="" oc_black_ips_uci="" oc_white_ips_uci=""
+	local oc_dnsmasq_up=0 oc_is_fakeip=0
+
+	if oc_installed; then
+		oc_inst=1
+		oc_core="$(oc_core_name)"
+		if [ -n "$oc_core" ]; then
+			oc_run=1
+			oc_rss="$(oc_core_rss_mb)"
+		fi
+		oc_en_mode="$(oc_uci en_mode)"
+		[ -n "$oc_en_mode" ] || oc_en_mode="$(oc_uci operation_mode)"
+		oc_proxy_mode="$(oc_uci proxy_mode)"
+		[ "$(oc_uci ipv6_enable)" = "1" ] && oc_v6_en=1
+		oc_v6_mode="$(oc_uci ipv6_mode)"
+		[ "$(oc_uci ipv6_dns)" = "1" ] && oc_v6_dns=1
+		oc_dns_redir="$(oc_uci enable_redirect_dns)"
+		oc_dns_port="$(oc_uci dns_port)"; [ -n "$oc_dns_port" ] || oc_dns_port="7874"
+		oc_lan_ac="$(oc_uci lan_ac_mode)"
+		oc_black_ips_uci=" $(oc_uci lan_ac_black_ips | tr '\n' ' ') "
+		oc_white_ips_uci=" $(oc_uci lan_ac_white_ips | tr '\n' ' ') "
+		case "$oc_en_mode" in *fake-ip*) oc_is_fakeip=1 ;; esac
+
+		if [ "$oc_run" = "1" ]; then
+			oc_ch_dstnat="$(nft list chain inet fw4 dstnat 2>/dev/null)"
+			oc_ch_v4="$(nft list chain inet fw4 openclash 2>/dev/null)"
+			oc_ch_v6="$(nft list chain inet fw4 openclash_v6 2>/dev/null)"
+			oc_ch_m4="$(nft list chain inet fw4 openclash_mangle 2>/dev/null)"
+			oc_ch_m6="$(nft list chain inet fw4 openclash_mangle_v6 2>/dev/null)"
+			[ -n "$oc_ch_v4" ] && oc_has_v4=1
+			[ -n "$oc_ch_v6" ] && oc_has_v6=1
+			[ -n "$oc_ch_m4" ] && oc_has_m4=1
+			[ -n "$oc_ch_m6" ] && oc_has_m6=1
+			echo "$oc_ch_dstnat" | grep -q 'ip saddr.*OpenClash DNS Hijack' && oc_has_dns_v4=1
+			echo "$oc_ch_dstnat" | grep -q 'ip6 saddr.*OpenClash DNS Hijack' && oc_has_dns_v6=1
+			oc_dns_v4_pkts="$(oc_chain_pkt_sum "$oc_ch_dstnat" 'ip saddr.*OpenClash DNS Hijack')"
+			oc_dns_v6_pkts="$(oc_chain_pkt_sum "$oc_ch_dstnat" 'ip6 saddr.*OpenClash DNS Hijack')"
+			oc_byp_tcp_pkts="$(oc_chain_pkt_sum "$oc_ch_v4" '@lan_ac_black_ips')"
+			oc_byp_udp_pkts="$(oc_chain_pkt_sum "$oc_ch_m4" '@lan_ac_black_ips')"
+			oc_black_ips_nft=" $(oc_nft_set_elems lan_ac_black_ips | tr '\n' ' ') "
+			oc_white_ips_nft=" $(oc_nft_set_elems lan_ac_white_ips | tr '\n' ' ') "
+			oc_dnsmasq_forwards_to "$oc_dns_port" && oc_dnsmasq_up=1
+		fi
+	fi
+
+	oc_console_route_state() { # $1=ip -> bypassed | bypassed_uci_only | proxied | inactive
+		local cip="$1"
+		[ "$oc_run" = "1" ] || { echo "inactive"; return; }
+		[ -n "$cip" ] && [ "$cip" != "-" ] || { echo "inactive"; return; }
+		case "$oc_lan_ac" in
+			0)
+				case "$oc_black_ips_nft" in *" $cip "*) echo "bypassed"; return ;; esac
+				case "$oc_black_ips_uci" in *" $cip "*) echo "bypassed_uci_only"; return ;; esac
+				echo "proxied"
+				;;
+			1)
+				case "$oc_white_ips_nft" in *" $cip "*) echo "proxied"; return ;; esac
+				echo "bypassed"
+				;;
+			*)
+				echo "proxied"
+				;;
+		esac
+	}
+
+	local rep_warns=""
+	json_add_array consoles
+	while IFS='|' read -r m ip h how on man men nm am sh; do
+		[ -n "$m" ] || continue
+		local is_act=0 oc_st="inactive"
+		case "$mode" in
+			global) [ "$enabled" = "1" ] && is_act=1 ;;
+			ip)     case "$act_i" in *" $ip "*) is_act=1 ;; esac ;;
+			mac)    case "$act_m" in *" $m "*) is_act=1 ;; esac ;;
+		esac
+		if [ "$ip" != "-" ]; then
+			case " $watch_ips " in *" $ip "*) ;; *) watch_ips="${watch_ips:+$watch_ips }$ip" ;; esac
+			oc_st="$(oc_console_route_state "$ip")"
+		fi
+		if [ "$mode" = "mac" ] && [ "$is_act" = "1" ] && [ "$sh" = "1" ] && [ "$ip" != "-" ] && [ "$am" != "-" ]; then
+			case " $rep_warns " in *" $ip:$am "*) ;; *) rep_warns="${rep_warns:+$rep_warns }$ip:$am" ;; esac
+		fi
+		json_add_object
+		json_add_string mac "$m"
+		json_add_string ip "$ip"
+		json_add_string hostname "$h"
+		json_add_string name "$nm"
+		json_add_string detected_by "${how:-manual}"
+		json_add_boolean online "$on"
+		json_add_boolean manual "$man"
+		json_add_boolean manual_enabled "$men"
+		json_add_boolean active "$is_act"
+		json_add_string arp_mac "$am"
+		json_add_boolean via_repeater "$sh"
+		json_add_string openclash_status "$oc_st"
+		json_close_object
+	done <<EOF
+$merged
+EOF
+	json_close_array
+
+	json_add_array clients
+	while read -r m ip h on am sh; do
+		[ -n "$ip" ] || continue
+		json_add_object
+		json_add_string mac "$m"
+		json_add_string ip "$ip"
+		json_add_string hostname "$h"
+		json_add_boolean online "$on"
+		json_add_string arp_mac "$am"
+		json_add_boolean via_repeater "$sh"
+		json_close_object
+	done <<EOF
+$tmp_clients
+EOF
+	json_close_array
+
+	json_add_array lan_devices
+	for d in $(lan_devices); do json_add_string "" "$d"; done
+	json_close_array
+
+	# layers
+	local cnt fd_flows fd_pkts fd_disp fd_leak l3_v4_pkts l3_v6_pkts l3_pkts l3_v6_lan_loaded=0 l3_v6_lan_shield=0
+	local rep_en rep_det rep_cfg rep_act rep_active=0 rep_clients=0 rep_fd_disp rep_pkts rep_m
+	local dns_sys_res="skipped" dns_game_res="skipped"
+	cnt="$(nft_counters)"
+	pk() { echo "$cnt" | awk -v c="$1" '$1 == c { s += $2 } END { print s + 0 }'; }
+	rep_en="$(cfg repeater_block 0)"
+	rep_det="$(detected_repeater_macs)"
+	rep_cfg="$(configured_repeater_macs)"
+	rep_act="$(active_repeater_macs)"
+	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$rep_en" = "1" ] && [ "$mode" != "global" ] && [ -n "$rep_act" ]; then
+		echo "$cnt" | grep -qE '^rep_(force_dns|dns_strict|dot|doh4|l3_v4) ' && rep_active=1
+	fi
+	rep_fd_disp="$(pk rep_force_dns_pkts)"
+	[ "$(pk rep_force_dns)" -gt "$rep_fd_disp" ] && rep_fd_disp="$(pk rep_force_dns)"
+	rep_pkts="$(( rep_fd_disp + $(pk rep_force_dns_leak) + $(pk rep_dns_strict) + $(pk rep_dot) + $(pk rep_doh4) + $(pk rep_doh6) + $(pk rep_l3_v4) + $(pk rep_l3_v6) ))"
+	rep_clients="$(echo "$tmp_clients" | awk -v rmacs="$(echo "${rep_act:-$rep_det}" | tr '\n' ' ')" '
+		BEGIN { n = split(rmacs, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") rm[a[i]] = 1 }
+		NF >= 6 && ($6 == "1" || ($5 != "-" && ($5 in rm))) { c++ }
+		END { print c + 0 }')"
+
+	fd_flows="$(( $(pk force_dns) + $(pk rep_force_dns) ))"
+	fd_pkts="$(( $(pk force_dns_pkts) + $(pk rep_force_dns_pkts) ))"
+	fd_disp="$fd_pkts"; [ "$fd_flows" -gt "$fd_disp" ] && fd_disp="$fd_flows"
+	fd_leak="$(( $(pk force_dns_leak) + $(pk rep_force_dns_leak) ))"
+	l3_v4_pkts="$(( $(pk l3_v4) + $(pk rep_l3_v4) + $(pk l3_v4_in) + $(pk l3_v4_in_drop) ))"
+	l3_v6_pkts="$(( $(pk l3_v6) + $(pk rep_l3_v6) + $(pk l3_v6_in) + $(pk l3_v6_in_drop) + $(pk l3_v6_lan) + $(pk l3_v6_in_lan) + $(pk l3_v6_in_drop_lan) ))"
+	l3_pkts="$(( l3_v4_pkts + l3_v6_pkts ))"
+	echo "$cnt" | grep -q '^l3_v6_lan ' && l3_v6_lan_loaded=1
+
+	json_add_object repeater_shield
+		json_add_boolean enabled "$rep_en"
+		json_add_boolean active "$rep_active"
+		json_add_int clients_count "$rep_clients"
+		json_add_int packets "$rep_pkts"
+		json_add_array macs
+		for rep_m in $rep_act; do json_add_string "" "$rep_m"; done
+		json_close_array
+		json_add_array detected_macs
+		for rep_m in $rep_det; do json_add_string "" "$rep_m"; done
+		json_close_array
+		json_add_array configured_macs
+		for rep_m in $rep_cfg; do json_add_string "" "$rep_m"; done
+		json_close_array
+	json_close_object
+
+	local jb_en jb_md jb_rt jb_rt_ok=0 jb_lip jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_dr=0 jb_cert=0 jb_cexp="" jb_hpk jb_hspk jb_act=0 jb_dom
+	jb_en="$(jb_enabled)"
+	jb_md="$(jb_mode)"
+	jb_rt="$(jb_root)"
+	[ -r "$jb_rt/index.html" ] && jb_rt_ok=1
+	jb_lip="$(lan_primary_ip)"
+	jb_hp="$(jb_http_port)"
+	jb_hsp="$(jb_https_port)"
+	jb_uhttpd_running "$JB_HTTP_PID" "$JB_HTTP_STAGE" && jb_hr=1
+	jb_uhttpd_running "$JB_HTTPS_PID" "$JB_HTTPS_STAGE" && jb_hsr=1
+	[ -f "$DNS_FWD_PID" ] && kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null && jb_dr=1
+	if jb_cert_valid "$jb_lip"; then
+		jb_cert=1
+		jb_cexp="$(jb_cert_expiry)"
+	elif [ -s "$JB_CERT_FILE" ]; then
+		jb_cexp="$(jb_cert_expiry)"
+	fi
+	jb_hpk="$(pk jb_http)"
+	jb_hspk="$(pk jb_https)"
+	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$jb_en" = "1" ] && [ "$jb_hr" = "1" ] && [ "$jb_hsr" = "1" ] && [ "$jb_dr" = "1" ]; then
+		jb_act=1
+	fi
+
+	json_add_object jb_host
+		json_add_boolean enabled "$jb_en"
+		json_add_boolean active "$jb_act"
+		json_add_string mode "$jb_md"
+		json_add_string root "$jb_rt"
+		json_add_boolean root_ready "$jb_rt_ok"
+		json_add_string lan_ip "$jb_lip"
+		json_add_int http_port "$jb_hp"
+		json_add_int https_port "$jb_hsp"
+		json_add_boolean http_running "$jb_hr"
+		json_add_boolean https_running "$jb_hsr"
+		json_add_boolean dns_running "$jb_dr"
+		json_add_int dns_port "$DNS_FWD_PORT"
+		json_add_boolean cert_valid "$jb_cert"
+		json_add_string cert_file "$JB_CERT_FILE"
+		json_add_string cert_expiry "$jb_cexp"
+		json_add_int http_packets "$jb_hpk"
+		json_add_int https_packets "$jb_hspk"
+		json_add_array domains
+		for jb_dom in $JB_DOMAINS; do json_add_string "" "$jb_dom"; done
+		json_close_array
+	json_close_object
+
+	json_add_object layers
+		json_add_object dns
+			json_add_boolean enabled "$(layer dns_block)"
+			local dns_present=0
+			dns_entry_present && dns_present=1
+			json_add_boolean active "$dns_present"
+			if [ "$enabled" = "1" ] && [ "$(layer dns_block)" = "1" ]; then
+				dns_sys_res="$(dns_test)"
+				if [ "$(cfg blocklist all)" = "all" ]; then
+					dns_game_res="$(dns_test_host "$GAME_TEST_HOST")"
+				fi
+			fi
+			json_add_string test "$dns_sys_res"
+			json_add_string game_test "$dns_game_res"
+		json_close_object
+		json_add_object force_dns
+			json_add_boolean enabled "$(layer force_dns)"
+			echo "$cnt" | grep -q '^force_dns ' && json_add_boolean active 1 || json_add_boolean active 0
+			json_add_int packets "$fd_disp"
+			json_add_int flows "$fd_flows"
+			json_add_int leaked_dropped "$fd_leak"
+			local dsrv; dsrv="$(dns_servers | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')"
+			json_add_string server "${dsrv:-router}"
+		json_close_object
+		json_add_object dns_strict
+			local sm; sm="$(strict_mode)"
+			json_add_boolean enabled "$sm"
+			echo "$cnt" | grep -q '^dns_strict ' && json_add_boolean active 1 || json_add_boolean active 0
+			json_add_int packets "$(( $(pk dns_strict) + $(pk rep_dns_strict) ))"
+		json_close_object
+		json_add_object dot
+			json_add_boolean enabled "$(layer block_dot)"
+			echo "$cnt" | grep -q '^dot ' && json_add_boolean active 1 || json_add_boolean active 0
+			json_add_int packets "$(( $(pk dot) + $(pk rep_dot) ))"
+		json_close_object
+		json_add_object doh
+			json_add_boolean enabled "$(layer block_doh)"
+			echo "$cnt" | grep -q '^doh4 ' && json_add_boolean active 1 || json_add_boolean active 0
+			json_add_int packets "$(( $(pk doh4) + $(pk doh6) + $(pk rep_doh4) + $(pk rep_doh6) ))"
+			json_add_int v4 "$(set_count doh4)"
+			json_add_int v6 "$(set_count doh6)"
+		json_close_object
+		json_add_object l3
+			json_add_boolean enabled "$(layer l3_block)"
+			local l3_loaded=0
+			echo "$cnt" | grep -q '^l3_v4 ' && l3_loaded=1
+			m4="$(set_count upd4)"; m6="$(set_count upd6)"
+			[ "$l3_v6_lan_loaded" = "1" ] && [ "$m6" -gt 0 ] && l3_v6_lan_shield=1
+			json_add_boolean rules_loaded "$l3_loaded"
+			[ "$l3_loaded" = "1" ] && [ "$((m4 + m6))" -gt 0 ] && json_add_boolean active 1 || json_add_boolean active 0
+			[ "$l3_loaded" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_boolean pending 1 || json_add_boolean pending 0
+			json_add_int packets "$l3_pkts"
+			json_add_int v4_packets "$l3_v4_pkts"
+			json_add_int v6_packets "$l3_v6_pkts"
+			json_add_int v4 "$m4"
+			json_add_int v6 "$m6"
+			json_add_boolean v6_lan_shield "$l3_v6_lan_shield"
+			json_add_int refreshed "$(cat "$STATE_DIR/refreshed" 2>/dev/null || echo 0)"
+			json_add_int interval "$(interval)"
+		json_close_object
+	json_close_object
+
+	# live activity for monitored console IPs
+	json_add_array activity
+	local act_rows
+	act_rows="$(console_activity "$watch_ips")"
+	while IFS='|' read -r pr os od dp rs rd bk pks rby ttl cst; do
+		[ -n "$pr" ] || continue
+		json_add_object
+		json_add_string proto "$pr"
+		json_add_string src "$os"
+		json_add_string dst "$od"
+		json_add_int dport "$dp"
+		json_add_string reply_src "$rs"
+		json_add_boolean redirected "$rd"
+		json_add_boolean blocked_ip "$bk"
+		json_add_int packets "$pks"
+		json_add_int bytes "$rby"
+		json_add_int ttl "$ttl"
+		json_add_string state "$cst"
+		json_close_object
+	done <<EOF
+$act_rows
+EOF
+	json_close_array
+
+	# integrations: OpenClash, QCA NSS/ECM hardware offload, and SSR Plus+
+	local ssr_inst=0 ssr_run=0 ssr_m ssr_proxied="" wip
+	local oc_bypassed="" oc_proxied="" oc_uci_only="" oc_dns_coop="disabled" oc_health="not_installed"
+	local lan_ra_st lan_dv6_st lan_v6_on=0
+	lan_ra_st="$(uci -q get dhcp.lan.ra)"
+	lan_dv6_st="$(uci -q get dhcp.lan.dhcpv6)"
+	if [ "$lan_ra_st" != "disabled" ] || [ "$lan_dv6_st" != "disabled" ]; then
+		lan_v6_on=1
+	fi
+
+	ssr_installed && ssr_inst=1
+	ssr_running && ssr_run=1
+	ssr_m="$(ssr_lan_mode)"
+	for wip in $watch_ips; do
+		if ssr_ip_proxied "$wip"; then
+			ssr_proxied="${ssr_proxied:+$ssr_proxied }$wip"
+		fi
+		case "$(oc_console_route_state "$wip")" in
+			bypassed)          oc_bypassed="${oc_bypassed:+$oc_bypassed }$wip" ;;
+			bypassed_uci_only) oc_uci_only="${oc_uci_only:+$oc_uci_only }$wip" ;;
+			proxied)           oc_proxied="${oc_proxied:+$oc_proxied }$wip" ;;
+		esac
+	done
+
+	if [ "$oc_inst" = "1" ]; then
+		if [ "$oc_run" != "1" ]; then
+			oc_health="stopped"
+		else
+			if [ "$oc_dns_redir" = "2" ]; then
+				oc_dns_coop="bypass_risk"
+			elif [ "$oc_dns_redir" = "1" ]; then
+				if [ "$dns_present" = "1" ] && [ "$dns_sys_res" = "blocked" ]; then
+					oc_dns_coop="ok"
+				else
+					oc_dns_coop="check"
+				fi
+			elif [ "$oc_dns_redir" = "0" ]; then
+				oc_dns_coop="disabled"
+			else
+				oc_dns_coop="check"
+			fi
+
+			oc_health="ok"
+			[ "$applied" = "0" ] && oc_health="warn"
+			[ "$oc_dns_coop" = "bypass_risk" ] && oc_health="warn"
+			[ "$oc_is_fakeip" = "1" ] && [ -n "$oc_proxied" ] && oc_health="warn"
+			[ -n "$oc_uci_only" ] && oc_health="warn"
+			[ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ] && oc_health="warn"
+		fi
+	fi
+
+	json_add_object integrations
+		json_add_object openclash
+			json_add_boolean installed "$oc_inst"
+			json_add_boolean running "$oc_run"
+			json_add_string health "$oc_health"
+			json_add_string core "${oc_core:-}"
+			json_add_int rss_mb "$oc_rss"
+			json_add_string en_mode "${oc_en_mode:-}"
+			json_add_string proxy_mode "${oc_proxy_mode:-}"
+			json_add_boolean fake_ip "$oc_is_fakeip"
+			json_add_boolean ipv6_enable "$oc_v6_en"
+			json_add_string ipv6_mode "${oc_v6_mode:-}"
+			json_add_boolean ipv6_dns "$oc_v6_dns"
+			json_add_boolean lan_ipv6_on "$lan_v6_on"
+			json_add_string enable_redirect_dns "${oc_dns_redir:-}"
+			json_add_string dns_port "$oc_dns_port"
+			json_add_boolean dnsmasq_upstream "$oc_dnsmasq_up"
+			json_add_string dns_coop "$oc_dns_coop"
+			json_add_string lan_ac_mode "${oc_lan_ac:-all}"
+			json_add_boolean chain_v4 "$oc_has_v4"
+			json_add_boolean chain_v6 "$oc_has_v6"
+			json_add_boolean chain_udp "$oc_has_m4"
+			json_add_boolean chain_udp6 "$oc_has_m6"
+			json_add_boolean dns_hijack_v4 "$oc_has_dns_v4"
+			json_add_boolean dns_hijack_v6 "$oc_has_dns_v6"
+			json_add_int dns_hijack_v4_packets "$oc_dns_v4_pkts"
+			json_add_int dns_hijack_v6_packets "$oc_dns_v6_pkts"
+			json_add_int bypass_tcp_packets "$oc_byp_tcp_pkts"
+			json_add_int bypass_udp_packets "$oc_byp_udp_pkts"
+			json_add_boolean v6_lan_shield "$l3_v6_lan_shield"
+			json_add_array bypassed_consoles
+			for wip in $oc_bypassed; do json_add_string "" "$wip"; done
+			json_close_array
+			json_add_array uci_only_bypass_consoles
+			for wip in $oc_uci_only; do json_add_string "" "$wip"; done
+			json_close_array
+			json_add_array proxied_consoles
+			for wip in $oc_proxied; do json_add_string "" "$wip"; done
+			json_close_array
+		json_close_object
+		json_add_object ssrplus
+			json_add_boolean installed "$ssr_inst"
+			json_add_boolean running "$ssr_run"
+			json_add_string lan_mode "${ssr_m:-all}"
+			json_add_array proxied_consoles
+			for wip in $ssr_proxied; do json_add_string "" "$wip"; done
+			json_close_array
+		json_close_object
+		json_add_object qca_ecm
+			[ -e "$ECM_DEFUNCT" ] && json_add_boolean installed 1 || json_add_boolean installed 0
+			[ -w "$ECM_DEFUNCT" ] && json_add_boolean running 1 || json_add_boolean running 0
+		json_close_object
+	json_close_object
+
+	# warnings (codes, translated in LuCI)
+	json_add_array warnings
+	if [ "$enabled" = "1" ]; then
+		if [ "$mode" = "mac" ] && [ "$act_m" = "  " ]; then
+			json_add_string "" "no_consoles"
+		elif [ "$mode" = "ip" ] && [ "$act_i" = "  " ]; then
+			json_add_string "" "no_console_ips"
+		fi
+		for rw in $rep_warns; do
+			json_add_string "" "repeater_mac_rewrite:$rw"
+		done
+		if [ "$rep_en" = "1" ] && [ "$mode" != "global" ] && [ -z "$rep_act" ]; then
+			json_add_string "" "repeater_shield_no_mac"
+		fi
+		[ "$applied" = "0" ] && json_add_string "" "not_applied"
+		if [ "$oc_run" = "1" ]; then
+			[ "$oc_dns_coop" = "bypass_risk" ] && json_add_string "" "openclash_dns_bypass"
+			for wip in $oc_uci_only; do
+				json_add_string "" "openclash_bypass_not_loaded:$wip"
+			done
+			if [ "$oc_is_fakeip" = "1" ]; then
+				for wip in $oc_proxied; do
+					json_add_string "" "openclash_fakeip_console:$wip"
+				done
+			else
+				for wip in $oc_proxied; do
+					json_add_string "" "openclash_console_proxied:$wip"
+				done
+			fi
+		fi
+		for wip in $ssr_proxied; do
+			json_add_string "" "ssr_console_proxied:$wip"
+		done
+		if [ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ]; then
+			json_add_string "" "ip_mode_ipv6_lan"
+		fi
+		[ "$(layer dns_block)" = "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
+		[ "$(layer l3_block)" = "1" ] && [ "$applied" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_string "" "l3_empty"
+		if [ "$jb_en" = "1" ]; then
+			[ "$jb_rt_ok" != "1" ] && json_add_string "" "jb_host_root_missing:$jb_rt"
+			[ "$jb_act" != "1" ] && [ "$jb_rt_ok" = "1" ] && json_add_string "" "jb_host_not_running"
+		fi
+	fi
+	json_close_array
+
+	json_dump
+}
+
+status_text() {
+	local st oc_byp oc_prx
+	st="$(status_json)"
+	echo "== ps5block $VERSION =="
+	echo "Enabled:   $(echo "$st" | jsonfilter -e '@.enabled')   mode: $(echo "$st" | jsonfilter -e '@.mode')   rules loaded: $(echo "$st" | jsonfilter -e '@.applied')   persisted: $(echo "$st" | jsonfilter -e '@.persisted')"
+	echo "LAN:       $(lan_devices | tr '\n' ' ')"
+	echo "Consoles (mac ip hostname detected_by online repeater oc_route / blocked):"
+	echo "$st" | jsonfilter -e '@.consoles[*]' | while read -r c; do
+		printf '  %-17s  %-15s  %-16s  %-8s  online=%-5s  repeater=%-5s  oc=%-8s  blocked=%s\n' \
+			"$(echo "$c" | jsonfilter -e '@.mac')" "$(echo "$c" | jsonfilter -e '@.ip')" \
+			"$(echo "$c" | jsonfilter -e '@.hostname')" "$(echo "$c" | jsonfilter -e '@.detected_by')" \
+			"$(echo "$c" | jsonfilter -e '@.online')" "$(echo "$c" | jsonfilter -e '@.via_repeater')" \
+			"$(echo "$c" | jsonfilter -e '@.openclash_status')" "$(echo "$c" | jsonfilter -e '@.active')"
+	done
+	for l in dns force_dns dns_strict dot doh l3; do
+		printf '  %-10s enabled=%-5s active=%-5s packets=%s\n' "$l" \
+			"$(echo "$st" | jsonfilter -e "@.layers.$l.enabled")" "$(echo "$st" | jsonfilter -e "@.layers.$l.active")" \
+			"$(echo "$st" | jsonfilter -q -e "@.layers.$l.packets")"
+	done
+	echo "DNS test:  sys=$(echo "$st" | jsonfilter -e '@.layers.dns.test')  game=$(echo "$st" | jsonfilter -e '@.layers.dns.game_test')  leaked_dns_dropped=$(echo "$st" | jsonfilter -e '@.layers.force_dns.leaked_dropped')"
+	echo "L3 list:   v4=$(echo "$st" | jsonfilter -e '@.layers.l3.v4') (pkts=$(echo "$st" | jsonfilter -e '@.layers.l3.v4_packets'))  v6=$(echo "$st" | jsonfilter -e '@.layers.l3.v6') (pkts=$(echo "$st" | jsonfilter -e '@.layers.l3.v6_packets'), lan_shield=$(echo "$st" | jsonfilter -e '@.layers.l3.v6_lan_shield'))"
+	oc_byp="$(echo "$st" | jsonfilter -q -e '@.integrations.openclash.bypassed_consoles[*]' | tr '\n' ',' | sed 's/,$//')"
+	oc_prx="$(echo "$st" | jsonfilter -q -e '@.integrations.openclash.proxied_consoles[*]' | tr '\n' ',' | sed 's/,$//')"
+	local rep_m_str rep_d_str
+	rep_m_str="$(echo "$st" | jsonfilter -q -e '@.repeater_shield.macs[*]' | tr '\n' ',' | sed 's/,$//')"
+	rep_d_str="$(echo "$st" | jsonfilter -q -e '@.repeater_shield.detected_macs[*]' | tr '\n' ',' | sed 's/,$//')"
+	echo "Repeater:  enabled=$(echo "$st" | jsonfilter -e '@.repeater_shield.enabled') active=$(echo "$st" | jsonfilter -e '@.repeater_shield.active') macs=${rep_m_str:-none} detected=${rep_d_str:-none} clients=$(echo "$st" | jsonfilter -e '@.repeater_shield.clients_count') packets=$(echo "$st" | jsonfilter -e '@.repeater_shield.packets')"
+	echo "JB Host:   enabled=$(echo "$st" | jsonfilter -e '@.jb_host.enabled') active=$(echo "$st" | jsonfilter -e '@.jb_host.active') mode=$(echo "$st" | jsonfilter -e '@.jb_host.mode') http=$(echo "$st" | jsonfilter -e '@.jb_host.http_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.http_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.http_packets')) https=$(echo "$st" | jsonfilter -e '@.jb_host.https_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.https_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.https_packets')) dns=$(echo "$st" | jsonfilter -e '@.jb_host.dns_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.dns_port')) cert=$(echo "$st" | jsonfilter -e '@.jb_host.cert_valid') root=$(echo "$st" | jsonfilter -e '@.jb_host.root')"
+	echo "OpenClash: installed=$(echo "$st" | jsonfilter -e '@.integrations.openclash.installed') running=$(echo "$st" | jsonfilter -e '@.integrations.openclash.running') health=$(echo "$st" | jsonfilter -e '@.integrations.openclash.health') core=$(echo "$st" | jsonfilter -e '@.integrations.openclash.core')($(echo "$st" | jsonfilter -e '@.integrations.openclash.rss_mb')MiB) mode=$(echo "$st" | jsonfilter -e '@.integrations.openclash.en_mode')/$(echo "$st" | jsonfilter -e '@.integrations.openclash.proxy_mode') ipv6=$(echo "$st" | jsonfilter -e '@.integrations.openclash.ipv6_enable')(m=$(echo "$st" | jsonfilter -e '@.integrations.openclash.ipv6_mode')) dns_coop=$(echo "$st" | jsonfilter -e '@.integrations.openclash.dns_coop') bypassed=${oc_byp:-none} proxied=${oc_prx:-none}"
+	echo "SSR Plus+: installed=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.installed') running=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.running') mode=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.lan_mode')"
+	echo "QCA ECM:   running=$(echo "$st" | jsonfilter -e '@.integrations.qca_ecm.running')"
+	echo "Warnings:  $(echo "$st" | jsonfilter -e '@.warnings[*]' | tr '\n' ' ')"
+	[ -s "$STATE_DIR/error" ] && echo "Error:     $(cat "$STATE_DIR/error")"
+	return 0
+}
+
+usage() {
+	cat <<EOF
+ps5block $VERSION - PlayStation 5 update blocker (QWRT / OpenClash edition)
+
+Usage: ps5block <command>
+  enable | disable                turn blocking on/off
+  mode <ip|mac|global>            block by console IP, console MAC, or whole LAN
+  repeater-block <on|off>         temporarily block updates for all devices behind repeater(s)
+  jb-host <on|off>                toggle local transparent jailbreak host (ElNino + Relapse)
+  jb-regen-cert                   regenerate self-signed TLS cert for jb-host HTTPS (:18443)
+  apply                           (re)apply rules, persist to fw4, flush QCA ECM
+  status                          human-readable status
+  status-json                     status JSON for LuCI/scripts
+  detect                          list detected PlayStation consoles
+  add <MAC|IP> [name] [IP]        add a console manually
+  exclude <MAC|IP>                exclude a console from blocking
+  remove <MAC|IP>                 remove a manually added console
+  refresh                         refresh update server IP list (L3) and consoles
+  flush-offload                   flush QCA ECM hardware-offloaded connections
+  payload <MAC|IP> <file>         send a homebrew payload to loader port
+  payloads                        list uploaded payloads waiting to be sent (JSON)
+  payload-check <MAC|IP>          check if the console's loader port is open (JSON)
+  stop                            remove runtime rules and fw4 persistence
+  teardown                        remove everything (rules, dnsmasq entries, cron)
+EOF
+}
+
+cmd="$1"; [ $# -gt 0 ] && shift
+case "$cmd" in
+	enable)        uci set ps5block.main.enabled=1; uci commit ps5block; with_lock do_apply ;;
+	disable)       uci set ps5block.main.enabled=0; uci commit ps5block; with_lock do_apply ;;
+	mode)          case "$1" in ip|mac|global) uci set ps5block.main.mode="$1"; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
+	repeater-block) case "$1" in 1|on|true) uci set ps5block.main.repeater_block=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.repeater_block=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
+	jb-host)       case "$1" in 1|on|true) uci set ps5block.main.jb_host_enabled=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.jb_host_enabled=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
+	jb-regen-cert) with_lock jb_ensure_cert 1 "$(lan_primary_ip)" && with_lock jb_host_sync ;;
+	apply|start|reload) with_lock do_apply ;;
+	stop)          with_lock do_stop ;;
+	teardown)      with_lock do_teardown ;;
+	refresh)       with_lock do_refresh ;;
+	flush-offload) flush_offload ;;
+	payload)       with_lock do_payload "$1" "$2" ;;
+	payloads)      payloads_json ;;
+	payload-check) payload_check_json "$1" ;;
+	payload-dir)   payload_prepare && echo "$PAYLOAD_DIR" ;;
+	status)        status_text ;;
+	status-json)   status_json ;;
+	detect)        detect_consoles | awk 'BEGIN { print "MAC               IP               HOSTNAME             BY       ONLINE  REPEATER" }
+	                   { printf "%-17s %-16s %-20s %-8s %-7s %s\n", $1, $2, $3, $4, $5, $7 }' ;;
+	add)           console_set "$1" 1 "$2" "$3" && with_lock do_apply ;;
+	exclude)       console_set "$1" 0 "$2" "$3" && with_lock do_apply ;;
+	remove)        console_set "$1" remove "" "$2" && with_lock do_apply ;;
+	console-set)   console_set "$@" && with_lock do_apply ;;
+	is-console)    is_console "$1" "$2" ;;
+	sync)          with_lock sync_consoles ;;
+	ruleset)       build_ruleset ;;
+	l3-hosts)      l3_hosts ;;
+	version)       echo "$VERSION" ;;
+	*)             usage; [ -z "$cmd" ] || [ "$cmd" = "help" ] || exit 1 ;;
+esac

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>HA Relapse · ElNino autoload</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .autoload-actions { display:flex; flex-wrap:wrap; gap:24px; margin:32px 0; }
+    .autoload-actions a { color:#fff; border:1px solid #aaa; padding:20px 28px; text-decoration:none; }
+    .autoload-actions a:focus { outline:3px solid #fff; outline-offset:6px; }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <h1>ElNino autoload</h1>
+    <p>Use this after ElNino has started its ELF loader on this PS5.</p>
+    <p>The autoloader reads <code>ps5_autoloader/autoload.txt</code> on USB or under <code>/data</code>. If no list exists, it opens the bundled Payload Manager.</p>
+    <p>Start it once per boot. If your payloads are already running, return to your game.</p>
+    <div class="autoload-actions">
+      <a id="start-autoload" hidden>Start autoload</a>
+      <a href="/">Back</a>
+    </div>
+    <p id="autoload-status" role="status"></p>
+  </main>
+  <script>
+    (function () {
+      const status=document.getElementById('autoload-status');
+      if(!/PlayStation 5\/14\.(?:00|10|20|22|23|40|42)(?:\D|$)/.test(navigator.userAgent)){
+        status.textContent='Open on a supported PS5 running ElNino.';
+        return;
+      }
+      const payload=new URL('payloads/autoload.elf',window.location.href).href;
+      const link=document.getElementById('start-autoload');
+      link.href='http://127.0.0.1:9021/?uri='+encodeURIComponent(payload);
+      link.hidden=false;
+      link.focus();
+    })();
+  </script>
+</body>
+</html>

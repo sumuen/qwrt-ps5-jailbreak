@@ -1,0 +1,51 @@
+#!/bin/sh
+# ps5block 2.0-qwrt HTTPS (:18443) downgrade CGI handler for uhttpd -E
+# Downgrades every hijacked PS5 HTTPS request to plain HTTP (:18080) on the router LAN IP
+# so PS5 WebKit (/hb.js) and elfldr sceHttp (autoload.elf) avoid self-signed TLS failures.
+
+ENV_FILE="/var/run/ps5block/jb-host.env"
+JB_LAN_IP="192.168.1.1"
+JB_HTTP_PORT="18080"
+JB_MODE="auto"
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+
+uri="${REQUEST_URI:-/}"
+path="${uri%%\?*}"
+qs=""
+case "$uri" in
+	*\?*) qs="${uri#*\?}" ;;
+esac
+
+base="http://${JB_LAN_IP}:${JB_HTTP_PORT}"
+case "$path" in
+	/elnino|/elnino/)
+		target="${base}/elnino/index.html${qs:+?$qs}"
+		;;
+	/elnino/*)
+		target="${base}${path}${qs:+?$qs}"
+		;;
+	/relapse|/relapse/)
+		target="${base}/relapse/index.html${qs:+?$qs}"
+		;;
+	/relapse/*)
+		target="${base}${path}${qs:+?$qs}"
+		;;
+	*)
+		case "$JB_MODE" in
+			elnino|relapse)
+				target="${base}/index.html?mode=${JB_MODE}"
+				;;
+			*)
+				target="${base}/"
+				;;
+		esac
+		;;
+esac
+
+printf 'Status: 302 Found\r\n'
+printf 'Location: %s\r\n' "$target"
+printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+printf 'Content-Type: text/plain; charset=utf-8\r\n'
+printf 'Connection: close\r\n'
+printf '\r\n'
+printf 'Redirecting to %s\n' "$target"

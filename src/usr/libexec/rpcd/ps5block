@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# rpcd backend for luci-app-ps5block (2.0-qwrt: OpenClash + Local Transparent JB Host)
+
+# shellcheck disable=SC2154 # en, mac, ip, action, name, target are set by json_get_var
+. /usr/share/libubox/jshn.sh
+
+ok() { json_init; json_add_int result "${1:-0}"; [ -n "$2" ] && json_add_string error "$2"; json_dump; }
+
+case "$1" in
+list)
+	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" } }'
+	;;
+call)
+	case "$2" in
+	status)
+		/usr/sbin/ps5block status-json
+		;;
+	apply)
+		/usr/sbin/ps5block apply >/dev/null 2>&1
+		ok $?
+		;;
+	refresh)
+		( /usr/sbin/ps5block refresh >/dev/null 2>&1 & )
+		ok 0
+		;;
+	flush_offload)
+		/usr/sbin/ps5block flush-offload >/dev/null 2>&1
+		ok $?
+		;;
+	toggle)
+		read -r input
+		json_load "$input"; json_get_var en enabled
+		case "$en" in 1|true) en=1 ;; *) en=0 ;; esac
+		uci set ps5block.main.enabled="$en"
+		uci commit ps5block
+		/usr/sbin/ps5block apply >/dev/null 2>&1
+		ok $?
+		;;
+	repeater_block)
+		read -r input
+		json_load "$input"; json_get_var en enabled
+		case "$en" in 1|true) en=1 ;; *) en=0 ;; esac
+		uci set ps5block.main.repeater_block="$en"
+		uci commit ps5block
+		/usr/sbin/ps5block apply >/dev/null 2>&1
+		ok $?
+		;;
+	jb_toggle)
+		read -r input
+		json_load "$input"; json_get_var en enabled
+		case "$en" in 1|true) en=1 ;; *) en=0 ;; esac
+		uci set ps5block.main.jb_host_enabled="$en"
+		uci commit ps5block
+		/usr/sbin/ps5block apply >/dev/null 2>&1
+		ok $?
+		;;
+	jb_regen_cert)
+		err="$(/usr/sbin/ps5block jb-regen-cert 2>&1 >/dev/null)"
+		ok $? "$err"
+		;;
+	console)
+		read -r input
+		json_load "$input"
+		json_get_var mac mac; json_get_var ip ip; json_get_var action action; json_get_var name name
+		case "$action" in
+			include) a=1 ;; exclude) a=0 ;; remove) a=remove ;;
+			*) ok 1 "bad action"; exit 0 ;;
+		esac
+		[ -n "$mac" ] || mac="-"
+		err="$(/usr/sbin/ps5block console-set "$mac" "$a" "$name" "$ip" 2>&1 >/dev/null)"
+		ok $? "$err"
+		;;
+	payloads)
+		/usr/sbin/ps5block payloads
+		;;
+	payload_check)
+		read -r input
+		json_load "$input"
+		json_get_var target target
+		/usr/sbin/ps5block payload-check "$target"
+		;;
+	payload_prepare)
+		dir="$(/usr/sbin/ps5block payload-dir 2>/dev/null)"
+		json_init; json_add_int result $?; json_add_string dir "$dir"; json_dump
+		;;
+	payload)
+		read -r input
+		json_load "$input"
+		json_get_var target target; json_get_var name name
+		err="$(/usr/sbin/ps5block payload "$target" "$name" 2>&1 >/dev/null)"; rc=$?
+		case "$rc" in 0) st=sent ;; 3) st=no_ip ;; 4) st=closed ;; *) st=failed ;; esac
+		json_init; json_add_int result "$rc"; json_add_string status "$st"
+		[ -n "$err" ] && json_add_string error "$err"; json_dump
+		;;
+	esac
+	;;
+esac
