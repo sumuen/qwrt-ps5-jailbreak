@@ -5,6 +5,16 @@
 An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI plugin for **QWRT / OpenWrt** routers.  
 Install on your router and jailbreak your PS5 with no PC and no internet.
 
+## Screenshots
+
+| PS5 User's Guide Jailbreak Page | Router LuCI Overview (Desktop) |
+| :---: | :---: |
+| ![PS5 Jailbreak Page](docs/images/en/ps5-jailbreak.png) | ![LuCI Overview Desktop](docs/images/en/luci-overview-desktop.png) |
+
+| Router LuCI Overview (Mobile) | Payload Sender |
+| :---: | :---: |
+| <img src="docs/images/en/luci-overview-mobile.png" width="260" alt="LuCI Overview Mobile" /> | ![Payload Sender](docs/images/en/luci-payload.png) |
+
 ## Features
 
 - **3-Layer Update Blocking**: DNS + DoT/DoH + IPv4/IPv6 Sony CDN blocking with IP mode for wireless repeaters, OpenClash coexistence, and QCA ECM offload flushing.

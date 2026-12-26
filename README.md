@@ -5,6 +5,16 @@
 为 **QWRT / OpenWrt** 路由器打造的 **PS5 防更新 + 离线透明越狱** 一体化插件。  
 装在路由器上，电脑关机也能直接给 PS5 越狱。
 
+## 界面预览
+
+| PS5 用户指南越狱首页 | 路由器后台（桌面端） |
+| :---: | :---: |
+| ![PS5 越狱首页](docs/images/zh/ps5-jailbreak.png) | ![LuCI 越狱总览](docs/images/zh/luci-overview-desktop.png) |
+
+| 路由器后台（手机端） | 推送载荷（Payload） |
+| :---: | :---: |
+| <img src="docs/images/zh/luci-overview-mobile.png" width="260" alt="LuCI 手机端" /> | ![推送载荷](docs/images/zh/luci-payload.png) |
+
 ## 功能简介
 
 - **防系统/游戏误升级**：DNS + DoT/DoH + IPv4/IPv6 三重拦截，兼容 OpenClash、无线中继（按 IP 拦截）与高通 ECM 硬件加速。
