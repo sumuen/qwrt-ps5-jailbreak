@@ -16,7 +16,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify sources & build all-in-one packages (.ipk + .apk)
+      - name: Verify sources & build packages (.ipk + .apk)
         run: |
           set -euo pipefail
           python3 tools/build_lmo.py
@@ -37,19 +37,20 @@ jobs:
           dist = Path("dist")
           ipk = next(dist.glob("*.ipk")).name
           apk = next(dist.glob("*.apk")).name
-          notes = f"""单包合体版（已内置越狱网页和 Payload Manager，**不用解压、不用插 U 盘、不区分路由器芯片**），按你的路由器系统只下 **1 个文件** 就行：
+          notes = f"""## 下载与安装
 
-          | 你的路由器系统 | 只下载这 1 个文件 | 怎么安装 |
+          | 路由器系统 | 下载文件 | 安装方式 |
           | :--- | :--- | :--- |
           | **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | `{ipk}` | 路由器后台 **系统 → 软件包 → 上传软件包** 安装 |
           | **官方 OpenWrt 25.12 及更新版** | `{apk}` | SSH 执行 `apk add --allow-untrusted {apk}` |
 
-          > 分不清下哪个？打开路由器后台 **系统 → 软件包**，能上传 `.ipk` 就下 `.ipk`，否则下 `.apk`。`SHA256SUMS.txt` 是校验文件，不用管。
+          > 不确定下哪个？看路由器后台 **系统 → 软件包** 能否上传 `.ipk`，能就下 `.ipk`，不能就下 `.apk`。
 
-          ### 装完怎么用（两步搞定）
+          ## 使用步骤
 
-          1. **路由器开开关**：打开后台 **服务 → PS5 更新拦截**，添加你的 PS5 并开启总开关，再切到 **本地透明越狱托管** 标签页打开开关点保存（路径已自动填好，不用改）。
-          2. **PS5 一键越狱**：PS5 网络保持自动获取，进 **设置 → 用户指南与健康安全 → 用户指南**，首次点确认证书，按 **`×`** 开始越狱。
+          1. 打开路由器后台 **服务 → PS5 更新拦截**，添加你的 PS5 并开启总开关。
+          2. 切到 **本地透明越狱托管** 标签页，开启开关并点击 **保存并应用**。
+          3. PS5 网络保持自动获取，进入 **设置 → 用户指南与健康安全 → 用户指南**，首次确认证书后按 **`×`** 即可越狱。
           """
           Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
           PY
