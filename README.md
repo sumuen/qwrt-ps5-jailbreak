@@ -14,7 +14,9 @@
 
 ## 三步上手
 
-1. **安装插件与静态包**：前往 [**Releases**](https://github.com/sumuen/qwrt-ps5-jailbreak/releases) 下载 `luci-app-ps5block_2.0.0-qwrt_all.ipk`（LuCI「系统 → 软件包 → 上传软件包」或 `opkg install` 安装）和 `qwrt-ps5-jailbreak-jb-host_v2.0.0.tar.gz`（解压到路由器外置存储，如 `/mnt/storage/ps5/jb-host`）。
+1. **安装插件与静态包**：前往 [**Releases**](https://github.com/sumuen/qwrt-ps5-jailbreak/releases) 下载（全架构通用，不区分路由器型号）：
+   - **插件包**（二选一）：QWRT / ImmortalWrt / OpenWrt ≤ 24.10 下载 `.ipk`（`opkg install` 或 LuCI 上传）；官方 OpenWrt 25.12+ 下载 `.apk`（`apk add --allow-untrusted`）。
+   - **静态越狱包**：下载 `qwrt-ps5-jailbreak-jb-host_v2.0.0.tar.gz`，解压到路由器外置存储（如 `/mnt/storage/ps5/jb-host`）。
 2. **路由器后台开启**：打开 LuCI → **服务 → PS5 更新拦截**，添加 PS5 主机（中继环境选「按 IP 地址」）并开启总开关，再在 **本地透明越狱托管** 标签页开启托管并指向 `jb-host/www`。
 3. **PS5 一键越狱**：PS5 网络保持默认自动获取（或 DNS 指向路由器），进入 **设置 → 用户指南与健康安全 → 用户指南**，首次确认自签证书后即可进入「QWRT PS5 越狱」，按 **`×`** 启动。
 

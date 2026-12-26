@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+mkdir -p /etc/ps5block
+[ -f /etc/config/ps5block ] || cp /usr/share/ps5block/ps5block.default /etc/config/ps5block
+
+/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
+/etc/init.d/ps5block enable >/dev/null 2>&1
+/etc/init.d/ps5block restart >/dev/null 2>&1
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache/* 2>/dev/null
+exit 0

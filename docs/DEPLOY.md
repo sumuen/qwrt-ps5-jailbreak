@@ -4,18 +4,16 @@
 
 - `nftables`（`fw4`）、`dnsmasq`、`uhttpd`、`openssl-util`、`luci-base`、`rpcd`（QWRT 固件通常已默认内置）。
 
-## 2. 安装方式（三选一）
+## 2. 安装方式（全架构通用，不区分 ARM / MIPS / x86 型号）
 
-### 方式 A：从 GitHub Releases 下载 `.ipk` 安装（最推荐，适用 QWRT / `opkg`）
+### 方式 A：QWRT / ImmortalWrt / OpenWrt ≤ 24.10（`opkg` `.ipk`）
 
-1. 在 [Releases](https://github.com/sumuen/qwrt-ps5-jailbreak/releases) 下载：
-   - `luci-app-ps5block_2.0.0-qwrt_all.ipk`
-   - `qwrt-ps5-jailbreak-jb-host_v2.0.0.tar.gz`
-2. 安装插件（支持 LuCI **系统 → 软件包 → 上传软件包**，或 SSH 执行）：
+1. 在 [Releases](https://github.com/sumuen/qwrt-ps5-jailbreak/releases) 下载 `luci-app-ps5block_2.0.0-r1_all.ipk` 与 `qwrt-ps5-jailbreak-jb-host_v2.0.0.tar.gz`。
+2. 安装插件（LuCI **系统 → 软件包 → 上传软件包**，或 SSH 执行）：
    ```sh
-   opkg install luci-app-ps5block_2.0.0-qwrt_all.ipk
+   opkg install luci-app-ps5block_2.0.0-r1_all.ipk
    ```
-   > 升级安装不会覆盖已有的 `/etc/config/ps5block`。
+   > 升级安装会自动保留现有的 `/etc/config/ps5block`。
 3. 解压静态越狱包到路由器外置存储（或 U 盘）并校验完整性：
    ```sh
    mkdir -p /mnt/storage/ps5/jb-host
@@ -23,22 +21,33 @@
    cd /mnt/storage/ps5/jb-host && sha256sum -c SHA256SUMS.txt
    ```
 
-### 方式 B：离线完整压缩包安装（兼容 `apk` / `opkg` 全部 OpenWrt）
-
-下载 `qwrt-ps5-jailbreak-full_v2.0.0.tar.gz` 上传到路由器 `/tmp/` 后执行：
+### 方式 B：官方 OpenWrt 25.12+ / Snapshot（`apk` `.apk`）
 
 ```sh
-tar -xzf qwrt-ps5-jailbreak-full_v2.0.0.tar.gz -C /tmp/qwrt-ps5-jb
-sh /tmp/qwrt-ps5-jb/install.sh /mnt/storage/ps5/jb-host
+apk add --allow-untrusted luci-app-ps5block-2.0.0-r1.apk
 ```
 
-### 方式 C：源码克隆后从电脑一键 SSH 部署
+再按方式 A 第 3 步解压 `qwrt-ps5-jailbreak-jb-host_v2.0.0.tar.gz` 即可。
 
-```bash
-git clone https://github.com/sumuen/qwrt-ps5-jailbreak.git
-cd qwrt-ps5-jailbreak
-./deploy.sh root@192.168.1.1 --with-jb-host --jb-remote-dir /mnt/storage/ps5/jb-host
-```
+### 方式 C：离线全量包 / 源码一键 SSH / 集成进固件源码编译
+
+- **离线全量包（无需联网或包管理器）**：
+  ```sh
+  tar -xzf qwrt-ps5-jailbreak-full_v2.0.0.tar.gz -C /tmp/qwrt-ps5-jb
+  sh /tmp/qwrt-ps5-jb/install.sh /mnt/storage/ps5/jb-host
+  ```
+- **源码克隆一键 SSH 部署**：
+  ```bash
+  git clone https://github.com/sumuen/qwrt-ps5-jailbreak.git
+  cd qwrt-ps5-jailbreak
+  ./deploy.sh root@192.168.1.1 --with-jb-host --jb-remote-dir /mnt/storage/ps5/jb-host
+  ```
+- **固件作者集成编译（根目录提供标准 OpenWrt `Makefile`，`PKGARCH:=all`）**：
+  ```bash
+  git clone https://github.com/sumuen/qwrt-ps5-jailbreak.git package/luci-app-ps5block
+  make menuconfig   # LuCI -> 3. Applications -> luci-app-ps5block
+  make package/luci-app-ps5block/compile V=s
+  ```
 
 ## 3. 刷机保留配置建议
 

@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check shell, JS, JSON, LMO coverage & jb-host SHA-256
+        run: |
+          set -euo pipefail
+          python3 tools/build_lmo.py
+          bash -n deploy.sh
+          sh -n scripts/postinst
+          sh -n scripts/prerm
+          sh -n scripts/postrm
+          sh -n src/usr/sbin/ps5block
+          sh -n src/usr/libexec/ps5block/jb-http
+          sh -n src/usr/libexec/ps5block/jb-https
+          sh -n src/usr/libexec/rpcd/ps5block
+          sh -n src/etc/init.d/ps5block
+          sh -n src/etc/hotplug.d/dhcp/90-ps5block
+          sh -n src/etc/hotplug.d/iface/90-ps5block
+          node --check src/www/luci-static/resources/view/ps5block/main.js
+          node --check jb-host/www/relapse/src/main.js
+          node --check jb-host/www/elnino/src/main.js
+          python3 - <<'PY'
+          import re, subprocess, tempfile
+          html = open("jb-host/www/index.html", encoding="utf-8").read()
+          assert "gradient" not in html.lower(), "CSS gradient found in jb-host/www/index.html"
+          for sc in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                  tf.write(sc)
+                  name = tf.name
+              subprocess.run(["node", "--check", name], check=True)
+          print("index.html script & zero-gradient check passed.")
+          PY
+          for jf in \
+            src/usr/share/rpcd/acl.d/luci-app-ps5block.json \
+            src/usr/share/luci/menu.d/luci-app-ps5block.json \
+            src/usr/share/ucitrack/luci-app-ps5block.json \
+            jb-host/UPSTREAM.json \
+            jb-host/ELNINO.json; do
+            python3 -m json.tool "$jf" >/dev/null
+          done
+          (cd jb-host && sha256sum -c SHA256SUMS.txt >/dev/null)
+
+      - name: Build .ipk (opkg), .apk (OpenWrt 25.12+ apk v3), and tarballs
+        run: |
+          set -euo pipefail
+          python3 tools/build_release.py
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          ls -lh dist/
