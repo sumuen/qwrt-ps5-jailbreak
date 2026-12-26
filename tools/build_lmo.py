@@ -532,6 +532,18 @@ NEW_ZH = {
     "Manual PS5 List": "手动管理 PS5 列表",
     "Add a PS5 by fixed IP and/or MAC address, or uncheck Enabled to exclude a console.":
         "按固定 IP 和/或 MAC 手动添加 PS5，或取消勾选「启用」将其排除。",
+    'Confirm your PS5 appears above with status "Managed".':
+        "确认上方已出现你的 PS5 且状态为「已接管」。",
+    "Proxy Compatibility (OpenClash / SSR+)": "代理兼容诊断（OpenClash / SSR+）",
+    "Match PS5 consoles by IP address, MAC address, or apply protection to the whole network.":
+        "可按主机 IP、MAC 地址精准匹配 PS5，或对整个局域网生效。",
+    "Consoles only (by IP address, recommended)": "仅游戏主机（按 IP 地址，推荐）",
+    "Show proxy compatibility panel (OpenClash / SSR+)": "显示代理兼容诊断（OpenClash / SSR+）",
+    "Show OpenClash / SSR Plus+ integration details in Diagnostics. Firewall priority compatibility works automatically even when hidden.":
+        "开启后在「系统诊断」中展示 OpenClash / SSR Plus+ 协同详情；不开启时防火墙优先级兼容依然自动生效。",
+    "Show wireless repeater options": "显示无线中继兼容选项",
+    "Enable extra options for consoles connected behind a wireless repeater that rewrites MAC addresses.":
+        "开启后显示无线中继应急屏蔽与中继 MAC 选项（仅主机接在改写 MAC 的无线中继下时需要）。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

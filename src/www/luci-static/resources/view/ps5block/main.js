@@ -74,7 +74,7 @@ function badge(kind, text, title) {
 function pill(kind, label, value) {
 	return E('span', { 'class': 'ps5jb-pill' }, [
 		E('span', { 'class': 'ps5jb-dot', 'style': 'background:' + (STATE_COLORS[kind] || STATE_COLORS.off) }),
-		E('span', { 'style': 'opacity:.78' }, label + '：'),
+		E('span', { 'style': 'opacity:.78;white-space:nowrap' }, label + ': '),
 		E('strong', {}, value)
 	]);
 }
@@ -441,6 +441,7 @@ return view.extend({
 			return E('div', {});
 
 		var consoles = st.consoles || [], global = st.mode === 'global', ipMode = st.mode === 'ip';
+		var showRepeater = uci.get('ps5block', 'main', 'show_repeater_opts') === '1';
 		var payloadPort = st.payload_port || 9021;
 		var out = [];
 
@@ -468,7 +469,7 @@ return view.extend({
 				];
 				if (macVal)
 					metaItems.push(E('span', {}, [ 'MAC: ', E('code', {}, macVal.toUpperCase()) ]));
-				if (c.via_repeater)
+				if (showRepeater && c.via_repeater)
 					metaItems.push(badge('info', _('Via repeater')));
 
 				var btns = [];
@@ -538,7 +539,7 @@ return view.extend({
 				var useIp = (client.ip && client.ip !== '-') ? client.ip : '';
 				if (!useMac && !useIp) return;
 				var badges = [ client.online ? badge('ok', _('Online')) : badge('off', _('Offline')) ];
-				if (client.via_repeater) badges.push(' ', badge('info', _('Via repeater')));
+				if (showRepeater && client.via_repeater) badges.push(' ', badge('info', _('Via repeater')));
 				rows.push(E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td' }, [ label ]),
 					E('td', { 'class': 'td' }, [ useIp || '—' ]),
@@ -561,7 +562,7 @@ return view.extend({
 		out.push(E('div', { 'class': 'ps5jb-card', 'style': 'margin-top:14px' }, [
 			E('strong', {}, _('Quick Guide')),
 			E('ol', { 'class': 'ps5jb-steps' }, [
-				E('li', {}, _('Confirm your PS5 appears above with status "Managed" (behind a wireless repeater, keep "Consoles by IP" mode enabled).')),
+				E('li', {}, _('Confirm your PS5 appears above with status "Managed".')),
 				E('li', {}, _('On the PS5, set network DNS to Automatic (or this router\'s IP) and turn off automatic system/game downloads.')),
 				E('li', {}, _('Open Settings → Guide & Tips, Health & Safety, and Other Information → User\'s Guide, accept the certificate once, and press × to jailbreak.'))
 			])
@@ -666,13 +667,17 @@ return view.extend({
 		var L = st.layers || {}, R = st.repeater_shield || {}, jb = st.jb_host || {}, I = st.integrations || {};
 		var oc = I.openclash || {}, ssr = I.ssrplus || {}, ecm = I.qca_ecm || {};
 		var global = st.mode === 'global';
+		var showProxyDiag = uci.get('ps5block', 'main', 'show_proxy_diag') === '1';
+		var showRepeater = uci.get('ps5block', 'main', 'show_repeater_opts') === '1';
 		var out = [];
 
-		/* Informational notes tucked here instead of the home screen */
-		(st.warnings || []).forEach(function(w) {
-			if (!isInfoWarning(w)) return;
-			out.push(E('div', { 'class': 'alert-message info', 'style': 'margin:0 0 10px' }, [ warningText(w) ]));
-		});
+		/* Informational proxy notes are only shown when proxy diagnostics are enabled */
+		if (showProxyDiag) {
+			(st.warnings || []).forEach(function(w) {
+				if (!isInfoWarning(w)) return;
+				out.push(E('div', { 'class': 'alert-message info', 'style': 'margin:0 0 10px' }, [ warningText(w) ]));
+			});
+		}
 
 		/* ---- 1. Jailbreak host runtime details ---- */
 		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
@@ -745,7 +750,7 @@ return view.extend({
 				})
 			}, _('Refresh update IP list'))
 		];
-		if (st.enabled && !global) {
+		if (st.enabled && !global && (showRepeater || R.enabled)) {
 			diagActions.push(E('button', {
 				'class': 'cbi-button ' + (R.enabled ? 'cbi-button-negative' : ''),
 				'click': ui.createHandlerFn(this, function() {
@@ -808,74 +813,76 @@ return view.extend({
 			E('div', { 'class': 'ps5jb-table-wrap' }, [ lt ])
 		);
 
-		/* ---- 3. OpenClash cooperation ---- */
-		var ocRows = [];
-		if (!oc.installed) {
-			ocRows.push(statusRow(_('OpenClash'), badge('off', _('Not installed')), [ E('div', {}, _('OpenClash is not installed on this router.')) ]));
-		} else if (!oc.running) {
-			ocRows.push(statusRow(_('OpenClash'), badge('off', _('Stopped')), [ E('div', {}, _('OpenClash is installed (%s) but not running.').format(ocModeLabel(oc.en_mode))) ]));
-		} else {
-			ocRows.push(statusRow(
-				_('1. Core & proxy mode'),
-				oc.fake_ip ? badge('warn', _('Running (Fake-IP)')) : badge('ok', _('Running')),
-				[
-					E('div', {}, _('Core: %s (%d MiB) · Mode: %s / %s · IPv6: %s').format(
-						oc.core || 'clash', oc.rss_mb || 0, ocModeLabel(oc.en_mode),
-						oc.proxy_mode || '-', oc.ipv6_enable ? ocIpv6ModeLabel(oc.ipv6_mode) : _('Disabled')
-					))
-				]
-			));
-			ocRows.push(statusRow(
-				_('2. Firewall hook order'),
-				st.applied ? badge('ok', _('ps5block first')) : badge('bad', _('Not loaded')),
-				[
-					E('div', {}, [
-						hookChip('1. ps5block (-170)', !!st.applied, true), ' → ',
-						hookChip('2. ps5block DNS (-160)', !!st.applied, true), ' → ',
-						hookChip('3. OpenClash UDP (-150)', !!(oc.chain_udp || oc.chain_udp6), false), ' → ',
-						hookChip('4. OpenClash TCP (-100)', !!(oc.chain_v4 || oc.chain_v6 || oc.dns_hijack_v4), false), ' → ',
-						hookChip('5. forward (-10)', !!st.applied, true)
-					])
-				]
-			));
-			var dnsCoopBadge = oc.dns_coop === 'ok' ? badge('ok', _('Cooperating'))
-				: (oc.dns_coop === 'bypass_risk' ? badge('bad', _('Bypass risk'))
-				: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed'))));
-			ocRows.push(statusRow(
-				_('3. DNS cooperation'),
-				dnsCoopBadge,
-				[
-					E('div', {}, _('Redirect mode: %s · OpenClash DNS :%s · Hijack packets v4:%d / v6:%d').format(
-						String(oc.enable_redirect_dns || '0'), oc.dns_port || '7874',
-						oc.dns_hijack_v4_packets || 0, oc.dns_hijack_v6_packets || 0
-					))
-				]
-			));
-			var bypList = oc.bypassed_consoles || [], prxList = oc.proxied_consoles || [], uciOnlyList = oc.uci_only_bypass_consoles || [];
-			var aclBadge = uciOnlyList.length ? badge('warn', _('Pending reload'))
-				: (bypList.length && !prxList.length ? badge('ok', _('Bypassed'))
-				: (prxList.length ? badge(oc.fake_ip ? 'warn' : 'info', _('Via proxy')) : badge('off', _('No consoles'))));
-			ocRows.push(statusRow(
-				_('4. Console ACL'),
-				aclBadge,
-				[
-					E('div', {}, _('ACL: %s · Bypass packets TCP:%d / UDP:%d').format(
-						ocAclModeLabel(oc.lan_ac_mode), oc.bypass_tcp_packets || 0, oc.bypass_udp_packets || 0
-					))
-				]
-			));
-			var v6Badge = (!oc.lan_ipv6_on && !oc.ipv6_enable) ? badge('info', _('IPv4 only'))
-				: ((oc.v6_lan_shield || st.mode !== 'ip') ? badge('ok', _('Covered')) : badge('warn', _('Inactive')));
-			ocRows.push(statusRow(
-				_('5. IPv6 protection'),
-				v6Badge,
-				[ E('div', {}, _('Sony IPv6 addresses: %d · Blocked packets: %d').format((L.l3 || {}).v6 || 0, (L.l3 || {}).v6_packets || 0)) ]
-			));
+		/* ---- 3. Optional Proxy Compatibility (OpenClash / SSR+) ---- */
+		if (showProxyDiag) {
+			var ocRows = [];
+			if (!oc.installed) {
+				ocRows.push(statusRow(_('OpenClash'), badge('off', _('Not installed')), [ E('div', {}, _('OpenClash is not installed on this router.')) ]));
+			} else if (!oc.running) {
+				ocRows.push(statusRow(_('OpenClash'), badge('off', _('Stopped')), [ E('div', {}, _('OpenClash is installed (%s) but not running.').format(ocModeLabel(oc.en_mode))) ]));
+			} else {
+				ocRows.push(statusRow(
+					_('1. Core & proxy mode'),
+					oc.fake_ip ? badge('warn', _('Running (Fake-IP)')) : badge('ok', _('Running')),
+					[
+						E('div', {}, _('Core: %s (%d MiB) · Mode: %s / %s · IPv6: %s').format(
+							oc.core || 'clash', oc.rss_mb || 0, ocModeLabel(oc.en_mode),
+							oc.proxy_mode || '-', oc.ipv6_enable ? ocIpv6ModeLabel(oc.ipv6_mode) : _('Disabled')
+						))
+					]
+				));
+				ocRows.push(statusRow(
+					_('2. Firewall hook order'),
+					st.applied ? badge('ok', _('ps5block first')) : badge('bad', _('Not loaded')),
+					[
+						E('div', {}, [
+							hookChip('1. ps5block (-170)', !!st.applied, true), ' → ',
+							hookChip('2. ps5block DNS (-160)', !!st.applied, true), ' → ',
+							hookChip('3. OpenClash UDP (-150)', !!(oc.chain_udp || oc.chain_udp6), false), ' → ',
+							hookChip('4. OpenClash TCP (-100)', !!(oc.chain_v4 || oc.chain_v6 || oc.dns_hijack_v4), false), ' → ',
+							hookChip('5. forward (-10)', !!st.applied, true)
+						])
+					]
+				));
+				var dnsCoopBadge = oc.dns_coop === 'ok' ? badge('ok', _('Cooperating'))
+					: (oc.dns_coop === 'bypass_risk' ? badge('bad', _('Bypass risk'))
+					: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed'))));
+				ocRows.push(statusRow(
+					_('3. DNS cooperation'),
+					dnsCoopBadge,
+					[
+						E('div', {}, _('Redirect mode: %s · OpenClash DNS :%s · Hijack packets v4:%d / v6:%d').format(
+							String(oc.enable_redirect_dns || '0'), oc.dns_port || '7874',
+							oc.dns_hijack_v4_packets || 0, oc.dns_hijack_v6_packets || 0
+						))
+					]
+				));
+				var bypList = oc.bypassed_consoles || [], prxList = oc.proxied_consoles || [], uciOnlyList = oc.uci_only_bypass_consoles || [];
+				var aclBadge = uciOnlyList.length ? badge('warn', _('Pending reload'))
+					: (bypList.length && !prxList.length ? badge('ok', _('Bypassed'))
+					: (prxList.length ? badge(oc.fake_ip ? 'warn' : 'info', _('Via proxy')) : badge('off', _('No consoles'))));
+				ocRows.push(statusRow(
+					_('4. Console ACL'),
+					aclBadge,
+					[
+						E('div', {}, _('ACL: %s · Bypass packets TCP:%d / UDP:%d').format(
+							ocAclModeLabel(oc.lan_ac_mode), oc.bypass_tcp_packets || 0, oc.bypass_udp_packets || 0
+						))
+					]
+				));
+				var v6Badge = (!oc.lan_ipv6_on && !oc.ipv6_enable) ? badge('info', _('IPv4 only'))
+					: ((oc.v6_lan_shield || st.mode !== 'ip') ? badge('ok', _('Covered')) : badge('warn', _('Inactive')));
+				ocRows.push(statusRow(
+					_('5. IPv6 protection'),
+					v6Badge,
+					[ E('div', {}, _('Sony IPv6 addresses: %d · Blocked packets: %d').format((L.l3 || {}).v6 || 0, (L.l3 || {}).v6_packets || 0)) ]
+				));
+			}
+			out.push(
+				E('h3', {}, _('Proxy Compatibility (OpenClash / SSR+)')),
+				E('div', { 'class': 'ps5jb-table-wrap' }, [ E('table', { 'class': 'table' }, ocRows) ])
+			);
 		}
-		out.push(
-			E('h3', {}, _('OpenClash & System Integration')),
-			E('div', { 'class': 'ps5jb-table-wrap' }, [ E('table', { 'class': 'table' }, ocRows) ])
-		);
 
 		/* ---- 4. Live activity ---- */
 		var activity = st.activity || [];
@@ -911,18 +918,20 @@ return view.extend({
 			E('div', { 'class': 'ps5jb-table-wrap' }, [ at ])
 		);
 
-		/* ---- 5. Other components ---- */
+		/* ---- 5. Router components ---- */
 		var compItems = [
-			E('li', {}, [
-				E('strong', {}, _('QCA NSS/ECM offload')), ': ',
-				!ecm.installed ? _('Not present') : (ecm.running ? badge('ok', _('running')) : badge('off', _('stopped')))
-			]),
 			E('li', {}, [
 				E('strong', {}, _('fw4 persistence')), ': ',
 				st.persisted ? badge('ok', _('Active')) : badge('off', _('Off'))
 			])
 		];
-		if (ssr.installed) {
+		if (ecm.installed) {
+			compItems.push(E('li', {}, [
+				E('strong', {}, _('QCA NSS/ECM offload')), ': ',
+				ecm.running ? badge('ok', _('running')) : badge('off', _('stopped'))
+			]));
+		}
+		if (showProxyDiag && ssr.installed) {
 			compItems.push(E('li', {}, [
 				E('strong', {}, 'SSR Plus+'), ': ',
 				ssr.running ? badge('ok', _('running')) : badge('off', _('stopped'))
@@ -995,8 +1004,8 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('protect', form.ListValue, 'mode', _('Console matching mode'),
-			_('Use "Consoles only (by IP address)" if your PS5 connects through a wireless repeater.'));
-		o.value('ip', _('Consoles only (by IP address, recommended for repeaters)'));
+			_('Match PS5 consoles by IP address, MAC address, or apply protection to the whole network.'));
+		o.value('ip', _('Consoles only (by IP address, recommended)'));
 		o.value('mac', _('Consoles only (by MAC address)'));
 		o.value('global', _('Whole network'));
 		o.default = 'ip';
@@ -1036,21 +1045,6 @@ return view.extend({
 		o.default = '1';
 		o.depends('mode', 'ip');
 		o.depends('mode', 'mac');
-
-		o = s.taboption('protect', form.Flag, 'repeater_block', _('Temporary repeater shield'),
-			_('Temporarily block PlayStation updates for every device behind the wireless repeater while setting up a new console.'));
-		o.default = '0';
-		o.depends('mode', 'ip');
-		o.depends('mode', 'mac');
-
-		o = s.taboption('protect', form.DynamicList, 'repeater_mac', _('Repeater MAC override (optional)'));
-		o.datatype = 'macaddr';
-		o.placeholder = _('Auto-detect repeater MAC');
-		o.depends('mode', 'ip');
-		o.depends('mode', 'mac');
-		(((st && st.repeater_shield && st.repeater_shield.detected_macs) || [])).forEach(function(rm) {
-			o.value(rm, String(rm).toUpperCase());
-		});
 
 		o = s.taboption('protect', widgets.NetworkSelect, 'lan_iface', _('LAN networks'));
 		o.multiple = true;
@@ -1095,6 +1089,27 @@ return view.extend({
 
 		o = s.taboption('advanced', form.DynamicList, 'resolver', _('Resolvers for update IP list'));
 		o.datatype = 'ipaddr';
+
+		o = s.taboption('advanced', form.Flag, 'show_proxy_diag', _('Show proxy compatibility panel (OpenClash / SSR+)'),
+			_('Show OpenClash / SSR Plus+ integration details in Diagnostics. Firewall priority compatibility works automatically even when hidden.'));
+		o.default = '0';
+
+		o = s.taboption('advanced', form.Flag, 'show_repeater_opts', _('Show wireless repeater options'),
+			_('Enable extra options for consoles connected behind a wireless repeater that rewrites MAC addresses.'));
+		o.default = '0';
+
+		o = s.taboption('advanced', form.Flag, 'repeater_block', _('Temporary repeater shield'),
+			_('Temporarily block PlayStation updates for every device behind the wireless repeater while setting up a new console.'));
+		o.default = '0';
+		o.depends('show_repeater_opts', '1');
+
+		o = s.taboption('advanced', form.DynamicList, 'repeater_mac', _('Repeater MAC override (optional)'));
+		o.datatype = 'macaddr';
+		o.placeholder = _('Auto-detect repeater MAC');
+		o.depends('show_repeater_opts', '1');
+		(((st && st.repeater_shield && st.repeater_shield.detected_macs) || [])).forEach(function(rm) {
+			o.value(rm, String(rm).toUpperCase());
+		});
 
 		/* ---------- Manual Consoles Grid ---------- */
 		s = m.section(form.GridSection, 'console', _('Manual PS5 List'),
