@@ -32,10 +32,32 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          IPK_FILE="$(basename dist/*.ipk)"
+          APK_FILE="$(basename dist/*.apk)"
+          JB_FILE="$(basename dist/*jb-host*.tar.gz)"
+          FULL_FILE="$(basename dist/*full*.tar.gz)"
+          cat > /tmp/release-notes.md <<EOF
+          不区分路由器芯片（ARM / x86 / MIPS 全部通用），**按你的路由器系统对号下载安装就行**：
+
+          | 你的路由器系统 | 下载这个文件 | 怎么安装 |
+          | :--- | :--- | :--- |
+          | **QWRT**（任意版本） | \`${IPK_FILE}\` | 后台上传，或 \`opkg install ${IPK_FILE}\` |
+          | **ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | \`${IPK_FILE}\` | 后台上传，或 \`opkg install ${IPK_FILE}\` |
+          | **官方 OpenWrt 25.12 及更新版** | \`${APK_FILE}\` | \`apk add --allow-untrusted ${APK_FILE}\` |
+          | **懒人一步到位（插件 + 越狱网页打包在一起）** | \`${FULL_FILE}\` | 解压后直接跑 \`sh install.sh\` |
+
+          ### 补充说明
+
+          - **\`${JB_FILE}\`**（选前三种单装插件时必下）：PS5 离线越狱网页包，解压到路由器 U 盘或硬盘（如 \`/mnt/storage/ps5/jb-host\`），再到路由器插件页面里填好路径。
+          - **\`SHA256SUMS.txt\`**：校验文件，普通用户不用管。
+          - **分不清该下 \`.ipk\` 还是 \`.apk\`？** 路由器后台「系统 → 软件包」能上传 \`.ipk\`（或 SSH 有 \`opkg\` 命令）就下 \`.ipk\`；否则下 \`.apk\`。
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
             gh release create "$TAG" dist/* \
-              --title "$TAG — QWRT PS5 越狱（.ipk + .apk + 离线静态包）" \
-              --generate-notes
+              --title "$TAG — QWRT PS5 越狱" \
+              --notes-file /tmp/release-notes.md
           fi
