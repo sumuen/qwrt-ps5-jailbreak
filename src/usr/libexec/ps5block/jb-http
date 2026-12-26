@@ -4,7 +4,7 @@
 # this handler serves connectivity checks (GET/POST) and User's Guide fallback paths.
 
 ENV_FILE="/var/run/ps5block/jb-host.env"
-JB_ROOT="/mnt/storage/ps5/jb-host/www"
+JB_ROOT="/usr/share/ps5block/jb-host/www"
 JB_MODE="auto"
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 

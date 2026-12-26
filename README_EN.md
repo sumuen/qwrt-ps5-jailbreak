@@ -3,7 +3,7 @@
 [简体中文](README.md) | **English**
 
 An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI plugin for **QWRT / OpenWrt** routers.  
-No PC, no Docker, no Python, and no internet required.
+All offline exploit pages and `Payload Manager v0.6.6` are bundled inside a single package — install once and jailbreak with no PC and no internet.
 
 ## What You Get
 
@@ -12,22 +12,25 @@ No PC, no Docker, no Python, and no internet required.
 - **Auto Payload Manager Handoff**: Automatically hands off to bundled official **`Payload Manager v0.6.6`** (or `autoload.elf` on 14.xx) to run your console's autoload list.
 - **Native PS5 Bilingual UI + Anti-Relaunch Guard**: Chinese-first with one-press **`△`** English toggle, full DualSense navigation, and a dual-layer `:8084` guard against accidental relaunch.
 
-## Quick Start (3 Steps)
+## How to Install & Use
 
-1. **Download from [Releases](https://github.com/sumuen/qwrt-ps5-jailbreak/releases)** (works on all router CPUs — just pick your firmware):
+> Single all-in-one package — works on all router CPUs, no manual extraction or path setup required.
 
-| Your Router Firmware | Download & Install |
-| :--- | :--- |
-| **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | Get `.ipk` → LuCI upload or `opkg install *.ipk` |
-| **Official OpenWrt 25.12+** | Get `.apk` → `apk add --allow-untrusted *.apk` |
-| **Offline Jailbreak Pages (required with `.ipk`/`.apk`)** | Get `jb-host*.tar.gz` → extract to router storage (e.g. `/mnt/storage/ps5/jb-host`) |
-| **All-in-One Bundle (plugin + pages together)** | Get `full*.tar.gz` → extract and run `sh install.sh` |
-
-2. **Enable in LuCI**: Go to **Services → PS5 Update Block**, add your PS5 (`mode=ip` recommended behind repeaters), enable blocking, then turn on **Local Transparent JB Host** pointing to `jb-host/www`.
-3. **Run on PS5**: Leave PS5 DNS on Automatic (or router IP), open **Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide**, accept the self-signed certificate once, press **`△`** for English if desired, and press **`×`** to launch.
+1. **Download 1 package** from [**Releases**](https://github.com/sumuen/qwrt-ps5-jailbreak/releases):
+   - **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** → download **`.ipk`**
+   - **Official OpenWrt 25.12+** → download **`.apk`**
+2. **Install on your router**:
+   - **`.ipk`**: In LuCI go to **System → Software → Upload Package** and install the `.ipk`.
+   - **`.apk`**: Via SSH run `apk add --allow-untrusted luci-app-ps5block-*.apk`.
+3. **Turn on two switches in LuCI**:
+   - Go to **Services → PS5 Update Block**, add your PS5 (use **By IP address** if behind a wireless repeater), and enable blocking.
+   - Switch to the **Local Transparent JB Host** tab, enable it, and click **Save & Apply** (the built-in path works out of the box).
+4. **Run on PS5**:
+   - Leave PS5 DNS on Automatic (or set it to your router IP).
+   - Open **Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide**, accept the self-signed certificate once, press **`△`** for English if desired, and press **`×`** to jailbreak.
 
 ## Further Documentation
 
-- [Deployment, Layout & Troubleshooting](docs/DEPLOY.md)
+- [Troubleshooting & Developer Guide](docs/DEPLOY.md)
 - [Architecture & How It Works](docs/ARCHITECTURE.md)
 - [Third-Party Notices & Licenses](THIRD_PARTY_NOTICES.md)

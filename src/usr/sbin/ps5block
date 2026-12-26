@@ -40,7 +40,7 @@ JB_HTTP_PID="$STATE_DIR/jb-http.pid"
 JB_HTTPS_PID="$STATE_DIR/jb-https.pid"
 JB_ENV_FILE="$STATE_DIR/jb-host.env"
 JB_SIG_FILE="$STATE_DIR/jb-host.sig"
-JB_DEFAULT_ROOT="/mnt/storage/ps5/jb-host/www"
+JB_DEFAULT_ROOT="/usr/share/ps5block/jb-host/www"
 
 # Update server naming: <d|f|h><region>01.ps5.update.playstation.net
 REGIONS="au br cn eu hk jp kr mx ru sa tw uk us"

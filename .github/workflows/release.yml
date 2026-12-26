@@ -16,7 +16,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify sources & build release packages (.ipk + .apk + tarballs)
+      - name: Verify sources & build all-in-one packages (.ipk + .apk)
         run: |
           set -euo pipefail
           python3 tools/build_lmo.py
@@ -37,27 +37,21 @@ jobs:
           dist = Path("dist")
           ipk = next(dist.glob("*.ipk")).name
           apk = next(dist.glob("*.apk")).name
-          jb = next(dist.glob("*jb-host*.tar.gz")).name
-          full = next(dist.glob("*full*.tar.gz")).name
-          notes = f"""不区分路由器芯片（ARM / x86 / MIPS 全部通用），**按你的路由器系统对号下载安装就行**：
+          notes = f"""单包合体版（已内置越狱网页和 Payload Manager，**不用解压、不用插 U 盘、不区分路由器芯片**），按你的路由器系统只下 **1 个文件** 就行：
 
-          | 你的路由器系统 | 下载这个文件 | 怎么安装 |
+          | 你的路由器系统 | 只下载这 1 个文件 | 怎么安装 |
           | :--- | :--- | :--- |
-          | **QWRT**（任意版本） | `{ipk}` | 后台上传，或 `opkg install {ipk}` |
-          | **ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | `{ipk}` | 后台上传，或 `opkg install {ipk}` |
-          | **官方 OpenWrt 25.12 及更新版** | `{apk}` | `apk add --allow-untrusted {apk}` |
-          | **懒人一步到位（插件 + 越狱网页打包在一起）** | `{full}` | 解压后直接跑 `sh install.sh` |
+          | **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | `{ipk}` | 路由器后台 **系统 → 软件包 → 上传软件包** 安装 |
+          | **官方 OpenWrt 25.12 及更新版** | `{apk}` | SSH 执行 `apk add --allow-untrusted {apk}` |
 
-          ### 补充说明
+          > 分不清下哪个？打开路由器后台 **系统 → 软件包**，能上传 `.ipk` 就下 `.ipk`，否则下 `.apk`。`SHA256SUMS.txt` 是校验文件，不用管。
 
-          - **`{jb}`**（选前三种单装插件时必下）：PS5 离线越狱网页包，解压到路由器 U 盘或硬盘（如 `/mnt/storage/ps5/jb-host`），再到路由器插件页面里填好路径。
-          - **`SHA256SUMS.txt`**：校验文件，普通用户不用管。
-          - **分不清该下 `.ipk` 还是 `.apk`？** 路由器后台「系统 → 软件包」能上传 `.ipk`（或 SSH 有 `opkg` 命令）就下 `.ipk`；否则下 `.apk`。
+          ### 装完怎么用（两步搞定）
+
+          1. **路由器开开关**：打开后台 **服务 → PS5 更新拦截**，添加你的 PS5 并开启总开关，再切到 **本地透明越狱托管** 标签页打开开关点保存（路径已自动填好，不用改）。
+          2. **PS5 一键越狱**：PS5 网络保持自动获取，进 **设置 → 用户指南与健康安全 → 用户指南**，首次点确认证书，按 **`×`** 开始越狱。
           """
-          Path("/tmp/release-notes.md").write_text(
-              "\n".join(line[10:] if line.startswith("          ") else line for line in notes.splitlines()) + "\n",
-              encoding="utf-8",
-          )
+          Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
           PY
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber

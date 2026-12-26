@@ -461,7 +461,7 @@ return view.extend({
 				])
 			]),
 			jbStatusRow(_('2. Static bundle directory'), jbRootBadge, [
-				E('div', {}, [ E('code', {}, jb.root || '/mnt/storage/ps5/jb-host/www') ]),
+				E('div', {}, [ E('code', {}, jb.root || '/usr/share/ps5block/jb-host/www') ]),
 				E('div', { 'style': 'opacity:.85;font-size:90%;margin-top:2px' },
 					_('Zero-dependency offline bundle served directly from router storage (ElNino 14.00–14.42 + Relapse ≤ 13.60).'))
 			]),
@@ -898,8 +898,8 @@ return view.extend({
 
 		o = s.taboption('jb_host', form.Value, 'jb_host_root', _('Static assets directory'),
 			_('Directory on router storage containing index.html, elnino/, relapse/, and hb.js.'));
-		o.placeholder = '/mnt/storage/ps5/jb-host/www';
-		o.default = '/mnt/storage/ps5/jb-host/www';
+		o.placeholder = '/usr/share/ps5block/jb-host/www';
+		o.default = '/usr/share/ps5block/jb-host/www';
 
 		o = s.taboption('jb_host', form.Value, 'jb_host_http_port', _('HTTP service port'),
 			_('High port on router LAN IP serving static jailbreak assets and connectivity checks (/netstart/icst, /networktest/*). Avoids LuCI port 80.'));

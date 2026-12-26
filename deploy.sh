@@ -1,35 +1,11 @@
 #!/usr/bin/env bash
-# Validate and deploy luci-app-ps5block (2.0.0-qwrt) to an OpenWrt / QWRT router over SSH.
-# Usage:
-#   ./deploy.sh [root@192.168.1.1] [--with-jb-host] [--jb-remote-dir /mnt/storage/ps5/jb-host]
+# Validate and deploy luci-app-ps5block (plugin + built-in jb-host) to an OpenWrt / QWRT router over SSH.
+# Usage: ./deploy.sh [root@192.168.1.1]
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC="$DIR/src"
-ROUTER="root@192.168.1.1"
-WITH_JB_HOST=0
-JB_REMOTE_DIR="/mnt/storage/ps5/jb-host"
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --with-jb-host)
-      WITH_JB_HOST=1
-      shift
-      ;;
-    --jb-remote-dir)
-      JB_REMOTE_DIR="${2:?missing path after --jb-remote-dir}"
-      shift 2
-      ;;
-    -h|--help)
-      sed -n '2,4p' "$0"
-      exit 0
-      ;;
-    *)
-      ROUTER="$1"
-      shift
-      ;;
-  esac
-done
+ROUTER="${1:-root@192.168.1.1}"
 
 echo "==> Rebuilding Simplified Chinese LMO catalog & verifying syntax..."
 python3 "$DIR/tools/build_lmo.py"
@@ -44,8 +20,9 @@ node --check "$SRC/www/luci-static/resources/view/ps5block/main.js"
 python3 -m json.tool "$SRC/usr/share/rpcd/acl.d/luci-app-ps5block.json" >/dev/null
 python3 -m json.tool "$SRC/usr/share/luci/menu.d/luci-app-ps5block.json" >/dev/null
 python3 -m json.tool "$SRC/usr/share/ucitrack/luci-app-ps5block.json" >/dev/null
+(cd "$DIR/jb-host" && sha256sum -c SHA256SUMS.txt >/dev/null)
 
-echo "==> Deploying luci-app-ps5block 2.0.0-qwrt to $ROUTER (preserving existing /etc/config/ps5block)..."
+echo "==> Deploying all-in-one luci-app-ps5block to $ROUTER (preserving existing /etc/config/ps5block)..."
 tar -czf - -C "$SRC" \
   etc/init.d/ps5block \
   etc/hotplug.d/dhcp/90-ps5block \
@@ -64,11 +41,16 @@ tar -czf - -C "$SRC" \
   usr/lib/lua/luci/i18n/ps5block.zh-cn.lmo \
   www/luci-static/resources/view/ps5block/main.js | \
 ssh -o BatchMode=yes "$ROUTER" '
-  mkdir -p /usr/libexec/ps5block /etc/ps5block
+  mkdir -p /usr/libexec/ps5block /etc/ps5block /usr/share/ps5block/jb-host/www
   tar -xzf - -C /
   if [ ! -f /etc/config/ps5block ]; then
     cp /usr/share/ps5block/ps5block.default /etc/config/ps5block
   fi
+'
+
+tar -czf - -C "$DIR/jb-host/www" . | \
+ssh -o BatchMode=yes "$ROUTER" '
+  tar -xzf - -C /usr/share/ps5block/jb-host/www
   chown -R root:root \
     /etc/init.d/ps5block \
     /etc/hotplug.d/dhcp/90-ps5block \
@@ -97,15 +79,5 @@ ssh -o BatchMode=yes "$ROUTER" '
   fw4 check
   /usr/sbin/ps5block status
 '
-
-if [ "$WITH_JB_HOST" = "1" ]; then
-  echo "==> Verifying local jb-host SHA-256 sums before upload..."
-  (cd "$DIR/jb-host" && sha256sum -c SHA256SUMS.txt >/dev/null)
-  echo "==> Deploying static jb-host bundle to $ROUTER:$JB_REMOTE_DIR ..."
-  ssh -o BatchMode=yes "$ROUTER" "mkdir -p '$JB_REMOTE_DIR'"
-  tar -czf - -C "$DIR/jb-host" . | \
-    ssh -o BatchMode=yes "$ROUTER" "tar -xzf - -C '$JB_REMOTE_DIR' && cd '$JB_REMOTE_DIR' && sha256sum -c SHA256SUMS.txt >/dev/null"
-  echo "==> Remote jb-host SHA-256 verification passed."
-fi
 
 echo "==> Done."

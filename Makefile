@@ -71,6 +71,9 @@ define Package/luci-app-ps5block/install
 	$(INSTALL_DATA) ./src/usr/share/ps5block/oui.txt $(1)/usr/share/ps5block/oui.txt
 	$(INSTALL_DATA) ./src/usr/share/ps5block/ps5block.default $(1)/usr/share/ps5block/ps5block.default
 
+	$(INSTALL_DIR) $(1)/usr/share/ps5block/jb-host/www
+	$(CP) ./jb-host/www/. $(1)/usr/share/ps5block/jb-host/www/
+
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./src/usr/share/luci/menu.d/luci-app-ps5block.json $(1)/usr/share/luci/menu.d/luci-app-ps5block.json
 

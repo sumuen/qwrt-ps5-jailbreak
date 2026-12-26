@@ -52,9 +52,26 @@ jobs:
           done
           (cd jb-host && sha256sum -c SHA256SUMS.txt >/dev/null)
 
-      - name: Build .ipk (opkg), .apk (OpenWrt 25.12+ apk v3), and tarballs
+      - name: Build all-in-one .ipk (opkg) and .apk (OpenWrt 25.12+ apk v3)
         run: |
           set -euo pipefail
           python3 tools/build_release.py
           (cd dist && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import tarfile
+          from pathlib import Path
+          ipk = next(Path("dist").glob("*.ipk"))
+          with tarfile.open(ipk, "r:gz") as outer:
+              data_tar = outer.extractfile("./data.tar.gz")
+              with tarfile.open(fileobj=data_tar, mode="r:gz") as inner:
+                  names = set(inner.getnames())
+          for must in (
+              "./usr/sbin/ps5block",
+              "./usr/share/ps5block/jb-host/www/index.html",
+              "./usr/share/ps5block/jb-host/www/relapse/payloads/pldmgr.elf",
+              "./usr/share/ps5block/jb-host/www/elnino/payloads/autoload.elf",
+          ):
+              assert must in names, f"Missing {must} inside {ipk.name}"
+          print(f"Verified all-in-one payload files inside {ipk.name}")
+          PY
           ls -lh dist/

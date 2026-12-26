@@ -51,7 +51,7 @@ config ps5block 'main'
 	option jb_host_enabled '0'
 	# auto | elnino | relapse
 	option jb_host_mode 'auto'
-	option jb_host_root '/mnt/storage/ps5/jb-host/www'
+	option jb_host_root '/usr/share/ps5block/jb-host/www'
 	option jb_host_http_port '18080'
 	option jb_host_https_port '18443'
 
