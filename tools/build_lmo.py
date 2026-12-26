@@ -318,6 +318,220 @@ NEW_ZH = {
     "HTTPS downgrade port": "HTTPS 降级端口",
     "High port on router LAN IP with self-signed TLS that 302-redirects PS5 HTTPS User's Guide requests to plain HTTP. Avoids LuCI port 443.":
         "绑定在路由器内网 IP 的高位 HTTPS 端口（自签证书），将 PS5 用户指南 HTTPS 请求 302 降级到明文 HTTP，不冲突 LuCI 443 端口。",
+
+    # v2.1.0 Jailbreak-first UI strings
+    "PS5 Jailbreak": "PS5 越狱",
+    "Offline router jailbreak host and update protection for PS5 (≤ 13.60 & 14.00–14.42).":
+        "路由器离线一键越狱与防升级保护，支持 PS5 ≤ 13.60 与 14.00–14.42。",
+    "Jailbreak Overview": "越狱总览",
+    "Send Payload": "推送载荷",
+    "Diagnostics": "系统诊断",
+    "PS5 Jailbreak is ready": "PS5 越狱已就绪",
+    "Jailbreak service needs attention": "越狱服务异常，请检查状态",
+    "Update protection active (jailbreak host paused)": "防升级运行中（越狱托管已暂停）",
+    "PS5 Jailbreak is off": "PS5 越狱已关闭",
+    "Jailbreak host": "越狱托管",
+    "Update protection": "防升级保护",
+    "Firmware entry": "固件入口",
+    "Repeater shield": "中继应急屏蔽",
+    "Error": "异常",
+    "%d console(s)": "%d 台主机",
+    "Enable Jailbreak & Protection": "一键开启越狱与防护",
+    "Start Jailbreak Host": "开启越狱托管",
+    "Pause Jailbreak Host": "暂停越狱托管",
+    "Open Jailbreak Page": "预览越狱页",
+    "Turn Off All": "全部关闭",
+    "Turn Off Repeater Shield": "关闭中继屏蔽",
+    "Shield Repeater Devices": "临时屏蔽中继设备",
+    "On your PS5: ": "PS5 操作：",
+    "Open Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide, accept the certificate once, then press × to jailbreak.":
+        "进入「设置 → 用户指南与健康安全 → 用户指南」，首次确认证书后按 × 即可一键越狱。",
+    "Open Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide, accept the certificate once, and press × to jailbreak.":
+        "进入「设置 → 用户指南与健康安全 → 用户指南」，首次确认证书后按 × 即可一键越狱。",
+    "Firewall error:": "防火墙错误：",
+    "Service status unavailable (%s). Try reloading the page or restarting rpcd on the router.":
+        "无法读取服务状态（%s）。请刷新页面，或在路由器上重启 rpcd。",
+    "No PS5 console selected yet. Turn on your PS5 or add it from the device list below.":
+        "尚未添加 PS5 主机。请开启 PS5 并连入当前网络，或在下方设备列表中直接添加。",
+    "No PS5 IP address configured yet. Add your PS5 from the device list below or in Settings.":
+        "尚未配置 PS5 的 IP 地址。请在下方设备列表或「设置」中添加你的 PS5。",
+    'Console %s connects through a wireless repeater (%s). Switch Blocking mode to "Consoles only (by IP address)" in Settings.':
+        "主机 %s 经无线中继（%s）接入，请在「设置 → 防升级保护」中将匹配模式切换为「仅游戏主机（按 IP 地址）」。",
+    "Temporary repeater shield is enabled, waiting to detect the repeater MAC address.":
+        "中继应急屏蔽已开启，正在等待识别中继 MAC 地址。",
+    'Rules are not loaded yet. Click "Re-apply rules" in Diagnostics.':
+        "规则尚未生效，请前往「系统诊断」点击「重新应用规则」。",
+    'OpenClash DNS redirect is set to firewall hijack (mode 2), bypassing router DNS. Switch OpenClash "Redirect Local DNS" to dnsmasq mode (1).':
+        "OpenClash 当前使用防火墙直劫 DNS（模式 2），会绕过路由器规则。请在 OpenClash 中将「重定向本地 DNS」改为 dnsmasq 模式（1）。",
+    "Console %s is configured in OpenClash bypass but not yet loaded. Reload OpenClash to apply.":
+        "主机 %s 已加入 OpenClash 绕过名单但尚未生效，请重载 OpenClash。",
+    "Console %s uses OpenClash Fake-IP mode. Bypass its IP in OpenClash or switch OpenClash to Redir-Host mode.":
+        "主机 %s 处于 OpenClash Fake-IP 模式，建议在 OpenClash 绕过其 IP 或切换为 Redir-Host 模式。",
+    "Console %s is routed through OpenClash; PS5 rules still run ahead of OpenClash (-170/-160 vs -150/-100).":
+        "主机 %s 走 OpenClash 代理；本插件规则先于 OpenClash 执行（-170/-160 对比 -150/-100），防护与越狱仍优先生效。",
+    "Console %s is routed through SSR Plus+; PS5 rules still run ahead of SSR Plus+ (-170/-160 vs 0).":
+        "主机 %s 走 SSR Plus+ 代理；本插件规则先于 SSR Plus+ 执行（-170/-160 对比 0），防护与越狱仍优先生效。",
+    "LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Diagnostics.":
+        "局域网已开启 IPv6 但 IPv6 更新拦截尚未加载，请在「系统诊断」点击「刷新更新服务器 IP」。",
+    'DNS block rules are missing from dnsmasq. Click "Re-apply rules" in Diagnostics.':
+        "dnsmasq 屏蔽规则缺失，请在「系统诊断」点击「重新应用规则」。",
+    "Update server IP list is empty. Refresh the list in Diagnostics.":
+        "更新服务器 IP 列表为空，请在「系统诊断」点击「刷新更新服务器 IP」。",
+    "Jailbreak static files directory %s is missing index.html. Check the path in Settings.":
+        "越狱网页目录 %s 缺少 index.html，请在「设置」检查目录路径。",
+    'One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Diagnostics.':
+        "部分越狱托管服务（HTTP/HTTPS/DNS）未运行，请在「系统诊断」点击「重新应用规则」。",
+    "Waiting": "等待中",
+    "My PS5 Consoles": "我的 PS5 主机",
+    "No PS5 consoles found yet. Power on your PS5 on this network or add it from the LAN device list below.":
+        "暂未发现 PS5 主机。请打开 PS5 连入当前网络，或从下方局域网设备列表中一键添加。",
+    "Service off": "服务已关闭",
+    "Managed (whole network)": "已接管（全网）",
+    "Managed": "已接管",
+    "Not managed": "未接管",
+    "IP: ": "IP：",
+    "Online": "在线",
+    "Offline": "离线",
+    "Via repeater": "经无线中继",
+    "Pause": "暂停",
+    "Enable": "启用",
+    "Enabled": "启用",
+    "Remove": "移除",
+    "Device": "设备名称",
+    "Status": "状态",
+    "Add PS5": "添加为 PS5",
+    "Add PS5 from connected LAN devices (%d)": "从已连接的局域网设备中添加 PS5（%d 台）",
+    "Quick Guide": "使用指引",
+    'Confirm your PS5 appears above with status "Managed" (behind a wireless repeater, keep "Consoles by IP" mode enabled).':
+        "确认上方已出现你的 PS5 且状态为「已接管」（连在无线中继下请保持「按 IP 地址」模式）。",
+    "On the PS5, set network DNS to Automatic (or this router's IP) and turn off automatic system/game downloads.":
+        "在 PS5 网络设置中将 DNS 设为「自动」（或路由器 IP），并关闭系统与游戏自动下载更新。",
+    "Select a PS5 or enter its IP address first.": "请先选择一台 PS5 或输入其 IP 地址。",
+    "Port %d on %s is open and ready to receive payloads.": "%s 的 %d 端口已开启，可以直接推送载荷。",
+    "Port %d on %s is closed. Run the jailbreak / payload loader on the PS5 first.":
+        "%s 的 %d 端口未开启，请先在 PS5 上完成越狱并运行载荷接收器。",
+    "No IP address found for this PS5; make sure it is powered on and connected.":
+        "未找到该 PS5 的 IP 地址，请确认主机已开机并连入路由器。",
+    "Payload sent to %s (%d bytes) and cleaned up from the router.":
+        "已向 %s 推送载荷（%d 字节），并已自动清理路由器临时文件。",
+    "Port %d on %s is not listening; nothing was sent. Start the payload loader on your PS5 first.":
+        "%s 的 %d 端口未监听，未发送文件。请先在 PS5 启动载荷接收器。",
+    "Sending payload failed: %s": "推送载荷失败：%s",
+    "Operation failed: %s": "操作失败：%s",
+    "Enter IP address manually...": "手动输入 IP 地址...",
+    "Send Payload to PS5": "向 PS5 推送载荷",
+    "Upload an .elf or .bin payload from your phone or computer and push it directly to your PS5 over port %d. Temporary files are removed from the router right after sending.":
+        "直接从手机或电脑选择 .elf / .bin 载荷文件，通过 %d 端口推送到 PS5，发送完成后自动删除路由器上的临时文件。",
+    "Target PS5": "目标 PS5",
+    "Port: %d": "端口：%d",
+    "Upload & Send Payload": "选择并推送载荷",
+    "Check Port": "检测端口",
+    "Jailbreak Host Service": "越狱托管服务",
+    "Services & entry mode": "服务与入口模式",
+    "Mode: %s · LAN IP: %s": "入口：%s · 路由器 IP：%s",
+    "Static assets": "越狱网页目录",
+    "Self-signed TLS": "自签证书",
+    "HTTPS :%d redirects to %s over HTTP so PS5 WebKit and elfldr load payloads without TLS errors.":
+        "HTTPS :%d 自动 302 跳转至明文 HTTP（%s），避免 PS5 浏览器和 elfldr 报证书错误。",
+    "Transparent redirect": "透明引流",
+    "Hits: HTTP :80→:%d (%d) · HTTPS :443→:%d (%d)": "命中：HTTP :80→:%d（%d）· HTTPS :443→:%d（%d）",
+    "PS5-only domains (5): ": "仅对 PS5 劫持的 5 个域名：",
+    "Self-signed TLS certificate regenerated.": "已重新签发自签证书并重载服务。",
+    "Refreshing update server IP list in background.": "正在后台刷新索尼更新服务器 IP 列表。",
+    "Refresh update IP list": "刷新更新服务器 IP",
+    "Flush hardware offload": "刷新硬件加速流",
+    "Update Protection Layers": "防升级拦截状态",
+    "System update blocked": "系统更新已阻断",
+    "System update resolves!": "系统更新域名仍可解析！",
+    "Game update blocked": "游戏更新已阻断",
+    "Game update resolves!": "游戏更新域名仍可解析！",
+    "Test failed": "检测失败",
+    "Forced to %s · ": "强制转发至 %s · ",
+    "Forced to router · ": "强制转发至路由器 · ",
+    "Redirected: %d · Leaked dropped: %d": "已劫持：%d · 漏网丢弃：%d",
+    "IPs: %d IPv4, %d IPv6 · Updated: %s · Dropped: %d (v4: %d, v6: %d)":
+        "IP 数：%d IPv4 / %d IPv6 · 更新时间：%s · 已拦截：%d（v4: %d, v6: %d）",
+    "LAN IPv6 shield": "LAN IPv6 防护已生效",
+    "Returns NXDOMAIN for PlayStation update and PSN domains.": "对 PlayStation 更新与 PSN 域名直接返回不存在（NXDOMAIN）。",
+    "Forces external port-53 DNS requests back to the router.": "将主机发往外部 53 端口的 DNS 请求强制拉回路由器。",
+    "Drops external port-53 DNS requests directly.": "直接丢弃主机发往外部 53 端口的 DNS 请求。",
+    "Drops encrypted DNS on port 853.": "丢弃 853 端口加密 DNS（DoT/DoQ）。",
+    "Drops connections to public DoH resolvers.": "丢弃主流公共 DoH 加密解析服务器连接。",
+    "Resolvers: %d IPv4, %d IPv6 · Dropped: %d": "已收录：%d IPv4 / %d IPv6 · 已拦截：%d",
+    "Drops Sony update/CDN server IPs outbound and resets inbound.": "直接阻断索尼更新/CDN 服务器 IP，入向发 TCP RST 切断下载。",
+    "OpenClash & System Integration": "OpenClash 与系统协同",
+    "OpenClash": "OpenClash",
+    "OpenClash is installed (%s) but not running.": "已安装 OpenClash（%s），当前未运行。",
+    "3. DNS cooperation": "3. DNS 协同",
+    "Redirect mode: %s · OpenClash DNS :%s · Hijack packets v4:%d / v6:%d":
+        "重定向模式：%s · OpenClash DNS :%s · 劫持包 v4:%d / v6:%d",
+    "Bypassed": "已绕过（直连）",
+    "Via proxy": "走代理（规则优先）",
+    "4. Console ACL": "4. 主机访问控制",
+    "ACL: %s · Bypass packets TCP:%d / UDP:%d": "模式：%s · 绕过命中 TCP:%d / UDP:%d",
+    "5. IPv6 protection": "5. IPv6 双栈防护",
+    "Covered": "已覆盖",
+    "Inactive": "未生效",
+    "Sony IPv6 addresses: %d · Blocked packets: %d": "索尼 IPv6 地址数：%d · 已拦截：%d",
+    "Live Console Activity": "主机实时连接与拦截记录",
+    "Traffic": "流量",
+    "No active external connections or interception records right now.": "当前暂无受管主机的活跃外网连接或拦截记录。",
+    "DNS → %s": "DNS 劫持 → %s",
+    "Blocked L3": "已拦 L3 IP",
+    "Router Components": "路由器组件状态",
+    "Not present": "未安装",
+    "fw4 persistence": "fw4 持久化",
+    "Configuration": "基础与高级配置",
+    "Jailbreak Host": "越狱托管",
+    "Update Protection": "防升级保护",
+    "Enable offline jailbreak host": "启用离线越狱托管",
+    "Serve ElNino (14.00–14.42) and Relapse (≤ 13.60) directly from this router when opening User's Guide on PS5.":
+        "在 PS5 打开「用户指南」时由路由器直接提供 ElNino（14.00–14.42）与 Relapse（≤ 13.60）离线越狱页。",
+    "Firmware entry mode": "固件入口模式",
+    "Auto-detect highlights the matching exploit for your PS5 firmware automatically, or lock the page to a single entry.":
+        "自动识别会根据 PS5 浏览器自动高亮对应越狱入口，也可锁定为单一入口。",
+    "HTTP port": "HTTP 端口",
+    "Local HTTP port serving jailbreak pages (avoids LuCI port 80).": "提供越狱网页的本地 HTTP 端口（避开 LuCI 80 端口）。",
+    "HTTPS port": "HTTPS 端口",
+    "Local HTTPS port that redirects PS5 User's Guide to HTTP (avoids LuCI port 443).":
+        "将 PS5 用户指南重定向到 HTTP 的本地 HTTPS 端口（避开 LuCI 443 端口）。",
+    "Jailbreak web root": "越狱网页目录",
+    "Directory containing index.html, elnino/, relapse/, and hb.js.": "存放 index.html、elnino/、relapse/ 与 hb.js 的目录。",
+    "Enable update protection": "启用防升级保护",
+    "Master switch for PS5 update blocking and transparent jailbreak redirect.": "PS5 防更新拦截与透明越狱引流的总开关。",
+    "Console matching mode": "主机匹配方式",
+    'Use "Consoles only (by IP address)" if your PS5 connects through a wireless repeater.':
+        "如果 PS5 通过无线中继连接主路由，请选择「仅游戏主机（按 IP 地址）」。",
+    "Detect PS5 automatically": "自动发现 PS5",
+    "Finds PlayStation consoles by Sony MAC prefix and device name.": "根据索尼 MAC 前缀和设备名称自动识别局域网中的 PS5。",
+    "DNS block scope": "域名屏蔽范围",
+    "Choose whether to block only system updates or all PlayStation/PSN servers.": "选择仅拦截系统更新，或同时拦截游戏更新/商店/PSN 全部服务器。",
+    "System updates only": "仅拦截系统更新",
+    "All PSN & update servers (recommended)": "拦截全部 PSN 与更新服务器（推荐）",
+    "Custom domain list only": "仅使用下方自定义域名",
+    "Return NXDOMAIN for blocked PlayStation domains.": "对屏蔽列表中的 PlayStation 域名返回不存在（NXDOMAIN）。",
+    "Redirect external port-53 DNS requests from the PS5 back to this router.": "将 PS5 发往外部 53 端口的 DNS 请求强制拉回路由器。",
+    "Drop connections to public DoH resolvers.": "拦截访问主流公共 DoH 加密解析服务器的连接。",
+    "Drop Sony update/CDN server IP addresses directly.": "直接按 IP 拦截索尼更新与下载服务器。",
+    "Temporary repeater shield": "临时屏蔽无线中继全部设备",
+    "Temporarily block PlayStation updates for every device behind the wireless repeater while setting up a new console.":
+        "给刚接入无线中继的新 PS5 尚未固定 IP 时临时兜底使用，配置完成后即可关闭。",
+    "Repeater MAC override (optional)": "手动指定中继 MAC（可选）",
+    "Auto-detect repeater MAC": "自动识别中继 MAC",
+    "LAN networks": "生效的局域网接口",
+    "DNS redirect (whole network)": "DNS 强制重定向（全网）",
+    "Strict DNS (whole network)": "严格 DNS 丢弃（全网）",
+    "Block DoT / DoQ (whole network)": "拦截 DoT / DoQ（全网）",
+    "Block DoH resolvers (whole network)": "拦截 DoH 解析器（全网）",
+    "Block update servers by IP (whole network)": "按 IP 拦截更新服务器（全网）",
+    "TCP port used by PS5 payload loader (default 9021).": "PS5 载荷接收器监听的 TCP 端口（默认 9021）。",
+    "Update IP refresh interval (minutes)": "更新服务器 IP 刷新间隔（分钟）",
+    "Custom DNS server for consoles (optional)": "主机自定义上游 DNS（可选）",
+    "Strict DNS (drop external port 53)": "严格 DNS（直接丢弃外部 53 端口）",
+    "Resolvers for update IP list": "解析更新服务器 IP 所用的上游 DNS",
+    "Manual PS5 List": "手动管理 PS5 列表",
+    "Add a PS5 by fixed IP and/or MAC address, or uncheck Enabled to exclude a console.":
+        "按固定 IP 和/或 MAC 手动添加 PS5，或取消勾选「启用」将其排除。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))
@@ -373,8 +587,8 @@ for m in re.finditer(r"_\('((?:\\.|[^'\\])*)'\)", js):
     s = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
     if s not in strs:
         strs.append(s)
-if "PS5 Update Block" not in strs:
-    strs.append("PS5 Update Block")
+if "PS5 Jailbreak" not in strs:
+    strs.append("PS5 Jailbreak")
 
 missing = [s for s in strs if (sfh_hash(s.encode("utf-8")), 1) not in v_map]
 print(f"Built {out_lmo}: {len(verify_blob)} bytes, {v_n} entries.")

@@ -1,6 +1,6 @@
 {
 	"admin/services/ps5block": {
-		"title": "PS5 Update Block",
+		"title": "PS5 Jailbreak",
 		"order": 60,
 		"action": {
 			"type": "view",

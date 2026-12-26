@@ -21,8 +21,7 @@ Install on your router and jailbreak your PS5 with no PC and no internet.
    - **`.ipk`**: In LuCI go to **System → Software → Upload Package** and install the `.ipk`.
    - **`.apk`**: Via SSH run `apk add --allow-untrusted luci-app-ps5block-*.apk`.
 3. **Enable in LuCI**:
-   - Go to **Services → PS5 Update Block**, add your PS5 (choose **By IP address** if behind a wireless repeater), and enable blocking.
-   - Switch to **Local Transparent JB Host**, enable it, and click **Save & Apply**.
+   - Go to **Services → PS5 Jailbreak**, click **Enable Jailbreak & Protection**, and confirm your PS5 is listed as Managed (if behind a wireless repeater, keep **By IP address** mode in Settings).
 4. **Jailbreak on PS5**:
    - Leave PS5 DNS on Automatic (or set it to your router IP).
    - Open **Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide**, accept the certificate once, press **`△`** for English if desired, and press **`×`** to start.

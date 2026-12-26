@@ -35,6 +35,8 @@ jobs:
           import re, subprocess, tempfile
           html = open("jb-host/www/index.html", encoding="utf-8").read()
           assert "gradient" not in html.lower(), "CSS gradient found in jb-host/www/index.html"
+          luci_js = open("src/www/luci-static/resources/view/ps5block/main.js", encoding="utf-8").read()
+          assert "gradient" not in luci_js.lower(), "CSS gradient found in main.js"
           for sc in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
               with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
                   tf.write(sc)
