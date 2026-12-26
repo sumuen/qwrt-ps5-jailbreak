@@ -36,6 +36,14 @@ Install on your router and jailbreak your PS5 with no PC and no internet.
    - Leave PS5 DNS on Automatic (or set it to your router IP).
    - Open **Settings → Guide & Tips, Health & Safety, and Other Information → User's Guide**, accept the certificate once, press **`△`** for English if desired, and press **`×`** to start.
 
+### Install with a Local AI Agent (Optional)
+
+If you use a local AI agent such as **Codex** or **Claude Code**, fill in your router's SSH info below and send it the prompt so it automatically detects `opkg` vs `apk` and installs the right package:
+
+```text
+Inspect the latest release of https://github.com/sumuen/qwrt-ps5-jailbreak, connect to my router via SSH (host: <ROUTER_IP>, user: root, password: <PASSWORD>), check whether it uses opkg or apk, download and verify the matching .ipk or .apk package, install it, and confirm the service is ready.
+```
+
 ## Documentation
 
 - [Troubleshooting & Developer Guide](docs/DEPLOY.md)
