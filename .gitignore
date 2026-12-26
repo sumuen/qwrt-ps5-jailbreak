@@ -2,5 +2,6 @@ __pycache__/
 *.py[cod]
 *.bak
 *.tmp
+dist/
 .DS_Store
 Thumbs.db
