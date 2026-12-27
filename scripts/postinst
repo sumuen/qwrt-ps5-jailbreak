@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
 mkdir -p /etc/ps5block /etc/ps5block/payloads

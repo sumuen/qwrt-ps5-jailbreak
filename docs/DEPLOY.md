@@ -18,9 +18,18 @@
   1. 进入 **服务 → PS5 越狱 → 设置 → 越狱托管**，将「越狱后载荷加载方式」改为 **路由器载荷目录（HTTP 自动直推）**，按需调整目录路径（默认 `/etc/ps5block/payloads`）与冷却间隔（默认 `20000 ms`）并保存应用。
   2. 切到 **推送载荷** 页在「路由器自动推送载荷库」中上传 `.elf` / `.bin`（或直接 `scp` 拷入该目录，推荐用 `10-kstuff.elf`、`20-ps5upload.elf` 等数字前缀控制注入顺序），无需重启服务即可生效。
 
-## 2. 路由器系统依赖
+## 2. 路由器系统依赖与实测环境
 
-`nftables`（`fw4`）、`dnsmasq`、`uhttpd`、`openssl-util`、`luci-base`、`rpcd`（QWRT / 主流 OpenWrt 固件通常已默认内置）。标准完整包需约 10 MB 可用空间（安装后约 6 MB）；16 MB 小闪存路由可改用 `luci-app-ps5block-core` 精简包（约 75 KB，不含内置越狱网页与二进制载荷）。
+- **防火墙硬性要求**：必须为 **`firewall4`（`fw4` / `nftables ≥ 1.0`）**（OpenWrt `22.03+` / QWRT / ImmortalWrt / iStoreOS 现代 `fw4` 固件），不支持仅含旧版 `firewall3`（`iptables`）的固件。
+- **实测路由器**：京东云 BE6500（`JDCloud BE6500`，`ipq53xx` / `aarch64_cortex-a53`），固件 **QWRT `25.12.2`**（`R26.10.3 / QSDK 12.5`，Linux 内核 `5.4.213`），配合 PS5 **FW `13.60`** 与 **FW `14.00.00.39`** 双实机验证通过。
+- **必需库与实测参考版本**：
+  - `firewall4`（`2023-09-01`）+ `nftables-json` / `nftables`（`1.0.8`，建议 `≥ 1.0`）
+  - `uhttpd`（`2025-10-03`）+ `libustream-openssl` / `uhttpd-mod-tls`
+  - `openssl-util`（`3.0.22` / `libopenssl3`，建议 `≥ 1.1.1 / 3.0`）
+  - `dnsmasq-full` 或 `dnsmasq`（`2.93`，建议 `≥ 2.86`）
+  - `luci-base`（`26.274`）+ `rpcd`（`2024-09-17`）+ `uhttpd-mod-ubus`
+  - `busybox`（`1.33.2`，OpenWrt 默认内置）
+- **存储空间**：标准完整包（约 `5.8 MB`）需 `/overlay` 剩余 ≥ 10 MB；16 MB 小闪存路由可改用 `luci-app-ps5block-core` 精简包（约 `75 KB`，不含内置越狱网页与二进制载荷）。
 
 ## 3. 开发者本地构建与固件集成
 

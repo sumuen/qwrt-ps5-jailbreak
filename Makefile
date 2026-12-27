@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 #
 # Standard OpenWrt / QWRT / ImmortalWrt buildroot package Makefile for QWRT PS5 Jailbreak.
 # Usage inside an OpenWrt SDK or buildroot:
@@ -12,7 +13,7 @@ PKG_NAME:=luci-app-ps5block
 PKG_VERSION:=2.3.0
 PKG_RELEASE:=1
 
-PKG_LICENSE:=MIT
+PKG_LICENSE:=LicenseRef-MITNC-1.1
 PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=sumuen <sumuen@users.noreply.github.com>
 PKG_URL:=https://github.com/sumuen/qwrt-ps5-jailbreak

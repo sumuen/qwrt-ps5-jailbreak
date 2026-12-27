@@ -1,6 +1,6 @@
 # PS5 Japan Region-Locked Remote Play Payloads
 
-Open-source C payloads built with [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk) (`v0.50+`, supporting FW `13.60` through `14.42`).
+Source-available C payloads licensed under [`MITNC-1.1`](../LICENSE) (`LicenseRef-MITNC-1.1`), built with [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk) (`v0.50+`, supporting FW `13.60` through `14.42`).
 
 ## Why These Exist
 

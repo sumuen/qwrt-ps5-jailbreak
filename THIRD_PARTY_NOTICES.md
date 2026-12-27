@@ -1,6 +1,6 @@
 # Third-Party Notices & Provenance
 
-`qwrt-ps5-jailbreak` integrates and extends several open-source projects. Original modifications, router integration scripts, Chinese localization tooling, and landing UI are released under the **MIT License** (`LICENSE`). All bundled third-party components retain their original copyrights and licenses as listed below.
+`qwrt-ps5-jailbreak` integrates and extends several open-source projects. Original code, router integration scripts, Chinese localization tooling, `extras-src/` C payloads, documentation, and landing UI are released under the **MIT + No Capture License (`MITNC-1.1` / `LicenseRef-MITNC-1.1`, see [`LICENSE`](LICENSE))**. All bundled and upstream third-party components retain their original copyrights and licenses as listed below.
 
 | Component | Upstream Repository & Authors | Version / Snapshot | License | Location in Repo |
 | --- | --- | --- | --- | --- |
@@ -13,7 +13,7 @@
 | **PS5 Payload Manager** | [`itsPLK/ps5-payload-manager`](https://github.com/itsPLK/ps5-payload-manager) | Official release `v0.6.6` (`pldmgr_v0.6.6.elf`, SHA-256 `43817f3d8bc7ab7fde0d38b042b16bd5593999ffca00cbcceef0d9efde087e43`) | GPL-3.0 | `jb-host/www/relapse/payloads/pldmgr.elf` |
 | **PS5 SysLang (`zh-Hans`)** | [`owendswang/ps5-syslang`](https://github.com/owendswang/ps5-syslang) | Official release `v0.3b` (`syslang-zh-Hans-v0.3b.elf`, FW ≤ 14.42, SHA-256 `03e5fd471735fd05d6774b64c0e3e133894787b4ce87df56d5be5e51141720de`) | MIT | `jb-host/www/extras/syslang-zh-Hans-v0.3b.elf` |
 | **PS5 FTP Server (`ftpsrv`)** | [`ps5-payload-dev/ftpsrv`](https://github.com/ps5-payload-dev/ftpsrv) — John Törnblom & contributors | Official release `v0.23` (`ftpsrv-ps5.elf`, SHA-256 `93a20d6279e41af4a3d7c5d19edfa7954711a30e6dee921f7a33f3e447ef2ab9`) | GPL-3.0 | `jb-host/www/extras/ftpsrv-ps5.elf` |
-| **Safe JP Remote Play Payloads (`rp_fg_activate_v4`, `rp_pin_notify`, `rp_reg_inspect`)** | This repository (`extras-src/`, built with [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk) `v0.50`) | `v2.3.0` (`rp_fg_activate_v4.elf` SHA-256 `fc41f12f...`, `rp_pin_notify.elf` SHA-256 `bc892c1e...`) | MIT | `extras-src/`, `jb-host/www/extras/` |
+| **Safe JP Remote Play Payloads (`rp_fg_activate_v4`, `rp_pin_notify`, `rp_reg_inspect`)** | This repository (`extras-src/`, built with [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk) `v0.50`) | `v2.3.0` (`rp_fg_activate_v4.elf` SHA-256 `fc41f12f...`, `rp_pin_notify.elf` SHA-256 `bc892c1e...`) | `LicenseRef-MITNC-1.1` | `extras-src/`, `jb-host/www/extras/` |
 | **Sony Interactive Entertainment MAC Prefixes** | IEEE MA-L Registry via [Wireshark `manuf`](https://www.wireshark.org/download/automated/data/manuf) | 45 official SIE OUI prefixes (tracked automatically via `tools/check_upstream.py`) | Public Registry | `src/usr/share/ps5block/oui.txt` |
 
 ## Integrity Verification

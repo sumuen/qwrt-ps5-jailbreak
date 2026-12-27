@@ -1,7 +1,8 @@
 #!/bin/sh
 # ps5block - PlayStation 5 system & game update blocker for OpenWrt / QWRT (nftables / fw4)
 # Customized from https://github.com/dyadf/luci-app-ps5block
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 #
 # Own nftables table "inet ps5block" with prerouting hooks (-170 / -160) that run
 # BEFORE OpenClash (mangle -150, dstnat -100), fw4 dstnat (-100) and SSR Plus+ (0),

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 [ -n "$IPKG_INSTROOT" ] && exit 0
 [ "$1" = "upgrade" ] && exit 0
 [ -x /usr/sbin/ps5block ] && /usr/sbin/ps5block teardown >/dev/null 2>&1
