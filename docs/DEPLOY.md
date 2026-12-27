@@ -20,7 +20,7 @@
 
 ## 2. 路由器系统依赖
 
-`nftables`（`fw4`）、`dnsmasq`、`uhttpd`、`openssl-util`、`luci-base`、`rpcd`（QWRT / 主流 OpenWrt 固件通常已默认内置），机身剩余存储约需 6 MB。
+`nftables`（`fw4`）、`dnsmasq`、`uhttpd`、`openssl-util`、`luci-base`、`rpcd`（QWRT / 主流 OpenWrt 固件通常已默认内置）。标准完整包需约 10 MB 可用空间（安装后约 6 MB）；16 MB 小闪存路由可改用 `luci-app-ps5block-core` 精简包（约 75 KB，不含内置越狱网页与二进制载荷）。
 
 ## 3. 开发者本地构建与固件集成
 
@@ -51,5 +51,6 @@
 ├── tools/{build_lmo.py,build_release.py}           # 中文词典编译与 .ipk/.apk 打包脚本
 ├── tests/                                          # 纯 Shell CGI / CLI / 前端合约自动化单测
 ├── src/                                            # OpenWrt / QWRT 插件主体
-└── jb-host/                                        # 内置离线越狱网页（打包时自动打进 /usr/share/ps5block/jb-host/www）
+├── extras-src/                                     # 本项目开源 PS5 C 载荷源码（日版安全远程游玩激活/配对码/注册表诊断）
+└── jb-host/                                        # 内置离线越狱网页与可选载荷（标准包打进 /usr/share/ps5block/jb-host/www）
 ```

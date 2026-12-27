@@ -1,5 +1,5 @@
 #!/bin/sh
-# ps5block 2.2-qwrt HTTP (:18080) CGI handler for uhttpd -E
+# ps5block 2.3-qwrt HTTP (:18080) CGI handler for uhttpd -E
 # Static assets (/elnino/*, /relapse/*, /hb.js, /index.html, /inject.html) are served directly by uhttpd;
 # this handler serves connectivity checks, User's Guide fallback paths, and the live router payload
 # autoload API (/payloads/list + /payloads/<name> with exact Content-Length and served receipt counter).
@@ -12,6 +12,7 @@ JB_PAYLOAD_DIR="/etc/ps5block/payloads"
 JB_PAYLOAD_DELAY_MS="20000"
 JB_SERVED_DIR="/var/run/ps5block/served"
 JB_AUTO_ZH_HANS="0"
+JB_AUTO_FTPSRV="0"
 PS5BLOCK_BIN="${PS5BLOCK_BIN:-/usr/sbin/ps5block}"
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 
@@ -222,18 +223,20 @@ send_json_ok() {
 	[ "$method" = "HEAD" ] || printf '%s' "$body"
 }
 
-serve_pldmgr_ensure_zh() {
-	local ip="${REMOTE_ADDR:-}" wait_sec=0 stamp_dir stamp_file now prev=0
+serve_pldmgr_post_jb() {
+	local ip="${REMOTE_ADDR:-}" wait_sec=0 stamp_dir stamp_file now prev=0 zh_b="false" ftp_b="false"
 	case "$method" in
 		GET|POST|HEAD) ;;
 		*) send_method_not_allowed; exit 0 ;;
 	esac
-	if [ "$JB_AUTO_ZH_HANS" != "1" ]; then
-		send_json_ok '{"enabled":false,"queued":false}'
+	[ "$JB_AUTO_ZH_HANS" = "1" ] && zh_b="true"
+	[ "$JB_AUTO_FTPSRV" = "1" ] && ftp_b="true"
+	if [ "$JB_AUTO_ZH_HANS" != "1" ] && [ "$JB_AUTO_FTPSRV" != "1" ]; then
+		send_json_ok '{"enabled":false,"queued":false,"auto_zh_hans":false,"auto_ftpsrv":false}'
 		exit 0
 	fi
 	if ! printf '%s\n' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-		send_json_ok '{"enabled":true,"queued":false,"reason":"no_ipv4"}'
+		send_json_ok "{\"enabled\":true,\"queued\":false,\"reason\":\"no_ipv4\",\"auto_zh_hans\":${zh_b},\"auto_ftpsrv\":${ftp_b}}"
 		exit 0
 	fi
 	case "&$qs&" in
@@ -241,26 +244,26 @@ serve_pldmgr_ensure_zh() {
 	esac
 	stamp_dir="$(dirname "$JB_SERVED_DIR")"
 	mkdir -p "$stamp_dir" 2>/dev/null || true
-	stamp_file="$stamp_dir/zh-auto-${ip}.ts"
+	stamp_file="$stamp_dir/post-jb-${ip}.ts"
 	now="$(date +%s 2>/dev/null || echo 0)"
 	if [ -r "$stamp_file" ]; then
 		read -r prev < "$stamp_file" 2>/dev/null || prev=0
 		case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
 	fi
 	if [ "$prev" -gt 0 ] && [ $((now - prev)) -lt 20 ]; then
-		send_json_ok '{"enabled":true,"queued":false,"reason":"cooldown"}'
+		send_json_ok "{\"enabled\":true,\"queued\":false,\"reason\":\"cooldown\",\"auto_zh_hans\":${zh_b},\"auto_ftpsrv\":${ftp_b}}"
 		exit 0
 	fi
 	printf '%s\n' "$now" > "$stamp_file" 2>/dev/null || true
 	if [ "$method" != "HEAD" ] && [ -x "$PS5BLOCK_BIN" ]; then
-		( "$PS5BLOCK_BIN" pldmgr-ensure-zh "$ip" auto "$wait_sec" </dev/null >/dev/null 2>&1 ) &
+		( "$PS5BLOCK_BIN" pldmgr-post-jb "$ip" "$wait_sec" </dev/null >/dev/null 2>&1 ) &
 	fi
-	send_json_ok "{\"enabled\":true,\"queued\":true,\"ip\":\"$(json_escape "$ip")\",\"wait_sec\":${wait_sec}}"
+	send_json_ok "{\"enabled\":true,\"queued\":true,\"ip\":\"$(json_escape "$ip")\",\"wait_sec\":${wait_sec},\"auto_zh_hans\":${zh_b},\"auto_ftpsrv\":${ftp_b}}"
 }
 
 case "$path" in
-	/pldmgr/ensure-zh)
-		serve_pldmgr_ensure_zh
+	/pldmgr/ensure-zh|/pldmgr/post-jb)
+		serve_pldmgr_post_jb
 		exit 0
 		;;
 	/payloads/list)

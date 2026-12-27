@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
-"""Build reproducible all-in-one OpenWrt / QWRT release packages:
-- luci-app-ps5block_<ver>-r<rel>_all.ipk   (opkg: QWRT / ImmortalWrt / iStoreOS / OpenWrt <= 24.10)
-- luci-app-ps5block-<ver>-r<rel>.apk       (apk v3 noarch: official OpenWrt 25.12+)
-- SHA256SUMS.txt
-
-Both packages bundle the LuCI plugin AND the offline jailbreak pages at
-/usr/share/ps5block/jb-host/www so users only install a single file.
+"""Build reproducible OpenWrt / QWRT release packages in two tiers:
+1. Standard all-in-one (recommended):
+   - luci-app-ps5block_<ver>-r<rel>_all.ipk   (opkg: QWRT / ImmortalWrt / iStoreOS / OpenWrt <= 24.10)
+   - luci-app-ps5block-<ver>-r<rel>.apk       (apk v3 noarch: official OpenWrt 25.12+)
+   Bundles the LuCI plugin, offline jailbreak pages, and optional Japan region-locked toolbox.
+2. Pure-code blob-free core (for 16 MB small-flash routers and audit-first users):
+   - luci-app-ps5block-core_<ver>-r<rel>_all.ipk
+   - luci-app-ps5block-core-<ver>-r<rel>.apk
+   Contains zero upstream .elf/.bin blobs and zero jb-host web assets.
+- SHA256SUMS.txt covering all built artifacts.
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -27,10 +34,45 @@ JB_WWW_DIR = JB_DIR / "www"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
-DESCRIPTION = (
-    "QWRT / OpenWrt PS5 Update Blocker + Offline Transparent Jailbreak Host "
-    "(all-in-one: ElNino 14.00-14.42 + Relapse <=13.60 + Payload Manager v0.6.6, ZH/EN)"
-)
+
+@dataclass(frozen=True)
+class PackageTier:
+    pkg_name: str
+    description: str
+    bundle_jb_host: bool
+    ipk_conflicts: str
+    ipk_provides: str
+    apk_depends: str
+    apk_provides: str
+
+
+def build_package_tiers(base_name: str, full_ver: str) -> tuple[PackageTier, PackageTier]:
+    core_name = f"{base_name}-core"
+    standard = PackageTier(
+        pkg_name=base_name,
+        description=(
+            "QWRT / OpenWrt PS5 Update Blocker + Offline Transparent Jailbreak Host "
+            "(all-in-one: ElNino 14.00-14.42 + Relapse <=13.60 + Payload Manager v0.6.6 + optional toolbox, ZH/EN)"
+        ),
+        bundle_jb_host=True,
+        ipk_conflicts=core_name,
+        ipk_provides="",
+        apk_depends=f"luci-base firewall4 !{core_name}",
+        apk_provides="",
+    )
+    core = PackageTier(
+        pkg_name=core_name,
+        description=(
+            "QWRT / OpenWrt PS5 Update Blocker + Transparent Jailbreak Host Engine "
+            "(pure-code blob-free core for small-flash routers; zero bundled ELFs, ZH/EN)"
+        ),
+        bundle_jb_host=False,
+        ipk_conflicts=base_name,
+        ipk_provides=base_name,
+        apk_depends=f"luci-base firewall4 !{base_name}",
+        apk_provides=f"{base_name}={full_ver}",
+    )
+    return standard, core
 
 
 def parse_makefile_var(name: str) -> str:
@@ -103,46 +145,56 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def stage_rootfs(stage: Path) -> None:
+def stage_rootfs(stage: Path, tier: PackageTier) -> None:
     shutil.copytree(SRC_DIR, stage)
     cfg = stage / "etc/config/ps5block"
     if cfg.exists():
         cfg.unlink()
     jb_target = stage / "usr/share/ps5block/jb-host/www"
-    shutil.copytree(JB_WWW_DIR, jb_target)
+    if tier.bundle_jb_host:
+        shutil.copytree(JB_WWW_DIR, jb_target)
     for p in stage.rglob("*"):
         if p.is_dir():
             os.chmod(p, 0o755)
         else:
             # Static web assets under jb-host/www are always 0644
-            if jb_target in p.parents:
+            if tier.bundle_jb_host and jb_target in p.parents:
                 os.chmod(p, 0o644)
             else:
                 os.chmod(p, 0o755 if os.access(p, os.X_OK) else 0o644)
 
 
-def build_ipk(out_path: Path, pkg_name: str, full_ver: str, url: str, maintainer: str, license_str: str, epoch: int) -> None:
+def build_ipk(
+    out_path: Path, tier: PackageTier, full_ver: str, url: str, maintainer: str, license_str: str, epoch: int
+) -> None:
     with tempfile.TemporaryDirectory(prefix="ps5block-ipk-") as tmp:
         stage = Path(tmp) / "files"
-        stage_rootfs(stage)
+        stage_rootfs(stage, tier)
         data_buf = io.BytesIO()
         with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
             installed_size = add_dir_entries(tf, stage, epoch, prefix=".")
         data_bytes = data_buf.getvalue()
 
-    control_txt = (
-        f"Package: {pkg_name}\n"
-        f"Version: {full_ver}\n"
-        f"Depends: libc, luci-base, firewall4\n"
-        f"License: {license_str}\n"
-        f"Section: luci\n"
-        f"SourceDateEpoch: {epoch}\n"
-        f"URL: {url}\n"
-        f"Maintainer: {maintainer}\n"
-        f"Architecture: all\n"
-        f"Installed-Size: {installed_size}\n"
-        f"Description: {DESCRIPTION}\n"
-    ).encode("utf-8")
+    lines = [
+        f"Package: {tier.pkg_name}",
+        f"Version: {full_ver}",
+        "Depends: libc, luci-base, firewall4",
+    ]
+    if tier.ipk_conflicts:
+        lines.append(f"Conflicts: {tier.ipk_conflicts}")
+    if tier.ipk_provides:
+        lines.append(f"Provides: {tier.ipk_provides}")
+    lines.extend([
+        f"License: {license_str}",
+        "Section: luci",
+        f"SourceDateEpoch: {epoch}",
+        f"URL: {url}",
+        f"Maintainer: {maintainer}",
+        "Architecture: all",
+        f"Installed-Size: {installed_size}",
+        f"Description: {tier.description}",
+    ])
+    control_txt = ("\n".join(lines) + "\n").encode("utf-8")
 
     ctrl_buf = io.BytesIO()
     with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
@@ -158,13 +210,13 @@ def build_ipk(out_path: Path, pkg_name: str, full_ver: str, url: str, maintainer
 
 
 def build_apk(
-    out_path: Path, pkg_name: str, full_ver: str, url: str, maintainer: str, license_str: str, epoch: int, apk_bin: str | None
+    out_path: Path, tier: PackageTier, full_ver: str, url: str, maintainer: str, license_str: str, epoch: int, apk_bin: str | None
 ) -> bool:
     """Build a real OpenWrt 25.12+ apk-tools v3 package (ADB format) using native apk v3 or alpine:edge docker."""
     with tempfile.TemporaryDirectory(prefix="ps5block-apk-") as tmp:
         tmp_path = Path(tmp)
         stage = tmp_path / "files"
-        stage_rootfs(stage)
+        stage_rootfs(stage, tier)
         scripts_copy = tmp_path / "scripts"
         shutil.copytree(SCRIPTS_DIR, scripts_copy)
         for p in scripts_copy.rglob("*"):
@@ -175,18 +227,23 @@ def build_apk(
         out_dir.mkdir()
         out_file_in_tmp = out_dir / out_path.name
 
-        common_args = [
-            "mkpkg",
-            "--info", f"name:{pkg_name}",
-            "--info", f"version:{full_ver}",
-            "--info", f"description:{DESCRIPTION}",
-            "--info", "arch:noarch",
-            "--info", f"license:{license_str}",
-            "--info", f"origin:{pkg_name}",
-            "--info", f"url:{url}",
-            "--info", f"maintainer:{maintainer}",
-            "--info", "depends:luci-base firewall4",
+        info_pairs = [
+            f"name:{tier.pkg_name}",
+            f"version:{full_ver}",
+            f"description:{tier.description}",
+            "arch:noarch",
+            f"license:{license_str}",
+            f"origin:{tier.pkg_name}",
+            f"url:{url}",
+            f"maintainer:{maintainer}",
+            f"depends:{tier.apk_depends}",
         ]
+        if tier.apk_provides:
+            info_pairs.append(f"provides:{tier.apk_provides}")
+
+        common_args = ["mkpkg"]
+        for pair in info_pairs:
+            common_args.extend(["--info", pair])
 
         if apk_bin:
             cmd = [
@@ -203,6 +260,7 @@ def build_apk(
             subprocess.run(cmd, check=True, env=env)
             subprocess.run([apk_bin, "adbdump", str(out_file_in_tmp)], check=True, stdout=subprocess.DEVNULL)
         elif shutil.which("docker"):
+            info_flags = " ".join(f"--info {shlex.quote(pair)}" for pair in info_pairs)
             docker_cmd = [
                 "docker", "run", "--rm",
                 "-e", f"SOURCE_DATE_EPOCH={epoch}",
@@ -213,24 +271,15 @@ def build_apk(
                     "cp -a /work/files /tmp/stage && "
                     "cp -a /work/scripts /tmp/scripts && "
                     "chown -R 0:0 /tmp/stage /tmp/scripts && "
-                    "apk mkpkg "
-                    f"--info 'name:{pkg_name}' "
-                    f"--info 'version:{full_ver}' "
-                    f"--info 'description:{DESCRIPTION}' "
-                    "--info 'arch:noarch' "
-                    f"--info 'license:{license_str}' "
-                    f"--info 'origin:{pkg_name}' "
-                    f"--info 'url:{url}' "
-                    f"--info 'maintainer:{maintainer}' "
-                    "--info 'depends:luci-base firewall4' "
+                    f"apk mkpkg {info_flags} "
                     "--script 'post-install:/tmp/scripts/postinst' "
                     "--script 'post-upgrade:/tmp/scripts/postinst' "
                     "--script 'pre-deinstall:/tmp/scripts/prerm' "
                     "--script 'post-deinstall:/tmp/scripts/postrm' "
                     "--files /tmp/stage "
-                    f"--output '/work/out/{out_path.name}' && "
-                    f"apk adbdump '/work/out/{out_path.name}' >/dev/null && "
-                    f"chown {os.getuid()}:{os.getgid()} '/work/out/{out_path.name}'"
+                    f"--output {shlex.quote('/work/out/' + out_path.name)} && "
+                    f"apk adbdump {shlex.quote('/work/out/' + out_path.name)} >/dev/null && "
+                    f"chown {os.getuid()}:{os.getgid()} {shlex.quote('/work/out/' + out_path.name)}"
                 ),
             ]
             subprocess.run(docker_cmd, check=True)
@@ -242,10 +291,24 @@ def build_apk(
         return True
 
 
+def resolve_apk_binary(explicit_path: str) -> str | None:
+    if explicit_path:
+        if not os.access(explicit_path, os.X_OK):
+            raise RuntimeError(f"--apk-bin not executable: {explicit_path}")
+        return explicit_path
+    found = shutil.which("apk")
+    if found:
+        ver_out = subprocess.check_output([found, "--version"], text=True)
+        if "apk-tools 3." in ver_out:
+            return found
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apk-bin", default=os.environ.get("APK", ""), help="Path to native apk-tools v3 binary")
-    parser.add_argument("--skip-apk", action="store_true", help="Skip building OpenWrt 25.12 .apk package")
+    parser.add_argument("--skip-apk", action="store_true", help="Skip building OpenWrt 25.12 .apk packages")
+    parser.add_argument("--out-dir", default=str(DIST_DIR), help="Output directory for built artifacts")
     args = parser.parse_args()
 
     pkg_name = parse_makefile_var("PKG_NAME")
@@ -260,28 +323,24 @@ def main() -> None:
     subprocess.run(["python3", str(REPO_ROOT / "tools/build_lmo.py")], check=True)
     subprocess.run(["sha256sum", "-c", "SHA256SUMS.txt"], cwd=JB_DIR, check=True, stdout=subprocess.DEVNULL)
 
-    if DIST_DIR.exists():
-        shutil.rmtree(DIST_DIR)
-    DIST_DIR.mkdir(parents=True)
+    out_dir = Path(args.out_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
 
-    ipk_path = DIST_DIR / f"{pkg_name}_{full_ver}_all.ipk"
-    apk_path = DIST_DIR / f"{pkg_name}-{full_ver}.apk"
+    apk_bin = None if args.skip_apk else resolve_apk_binary(args.apk_bin or "")
+    tiers = build_package_tiers(pkg_name, full_ver)
 
-    build_ipk(ipk_path, pkg_name, full_ver, pkg_url, pkg_maint, pkg_lic, epoch)
-    artifacts = [ipk_path]
+    artifacts: list[Path] = []
+    for tier in tiers:
+        ipk_path = out_dir / f"{tier.pkg_name}_{full_ver}_all.ipk"
+        build_ipk(ipk_path, tier, full_ver, pkg_url, pkg_maint, pkg_lic, epoch)
+        artifacts.append(ipk_path)
 
-    if not args.skip_apk:
-        apk_bin = args.apk_bin or ""
-        if apk_bin and not os.access(apk_bin, os.X_OK):
-            raise RuntimeError(f"--apk-bin not executable: {apk_bin}")
-        if not apk_bin:
-            found = shutil.which("apk")
-            if found:
-                ver_out = subprocess.check_output([found, "--version"], text=True)
-                if "apk-tools 3." in ver_out:
-                    apk_bin = found
-        if build_apk(apk_path, pkg_name, full_ver, pkg_url, pkg_maint, pkg_lic, epoch, apk_bin or None):
-            artifacts.append(apk_path)
+        if not args.skip_apk:
+            apk_path = out_dir / f"{tier.pkg_name}-{full_ver}.apk"
+            if build_apk(apk_path, tier, full_ver, pkg_url, pkg_maint, pkg_lic, epoch, apk_bin):
+                artifacts.append(apk_path)
 
     sums = []
     for p in artifacts:
@@ -289,7 +348,7 @@ def main() -> None:
         sums.append(f"{digest}  {p.name}\n")
         print(f"Built {p.name} ({p.stat().st_size:,} B) sha256={digest}")
 
-    sums_path = DIST_DIR / "SHA256SUMS.txt"
+    sums_path = out_dir / "SHA256SUMS.txt"
     sums_path.write_text("".join(sums), encoding="utf-8")
     print(f"Wrote {sums_path.name}")
 

@@ -34,24 +34,54 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           python3 - <<'PY'
+          import textwrap
           from pathlib import Path
-          dist = Path("dist")
-          ipk = next(dist.glob("*.ipk")).name
-          apk = next(dist.glob("*.apk")).name
-          notes = f"""## 下载与安装
 
-          | 路由器系统 | 下载文件 | 安装方式 |
-          | :--- | :--- | :--- |
-          | **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | `{ipk}` | 路由器后台 **系统 → 软件包 → 上传软件包** 安装 |
-          | **官方 OpenWrt 25.12 及更新版** | `{apk}` | SSH 执行 `apk add --allow-untrusted {apk}` |
+          dist = Path("dist")
+          std_ipk = next(dist.glob("luci-app-ps5block_*.ipk"))
+          std_apk = next(dist.glob("luci-app-ps5block-[0-9]*.apk"))
+          core_ipk = next(dist.glob("luci-app-ps5block-core_*.ipk"))
+          core_apk = next(dist.glob("luci-app-ps5block-core-*.apk"))
+
+          def fmt_mb(p: Path) -> str:
+              sz = p.stat().st_size
+              return f"{sz / (1024 * 1024):.2f} MB" if sz >= 1024 * 1024 else f"{sz / 1024:.0f} KB"
+
+          notes = textwrap.dedent(f"""\
+          ## 下载与安装（推荐标准完整包）
+
+          | 路由器系统 | 下载文件 | 大小 | 安装方式 |
+          | :--- | :--- | :---: | :--- |
+          | **QWRT / ImmortalWrt / iStoreOS / OpenWrt ≤ 24.10** | `{std_ipk.name}` | {fmt_mb(std_ipk)} | 路由器后台 **系统 → 软件包 → 上传软件包** 安装 |
+          | **官方 OpenWrt 25.12 及更新版** | `{std_apk.name}` | {fmt_mb(std_apk)} | SSH 执行 `apk add --allow-untrusted {std_apk.name}` |
 
           > 不确定下哪个？看路由器后台 **系统 → 软件包** 能否上传 `.ipk`，能就下 `.ipk`，不能就下 `.apk`。
 
           ## 使用步骤
 
           1. 打开路由器后台 **服务 → PS5 越狱**，点击 **一键开启越狱与防护**，确认你的 PS5 在主机列表中显示「已接管」。
-          2. PS5 网络保持自动获取，进入 **设置 → 用户指南与健康安全 → 用户指南**，首次确认证书后按 **`×`** 即可越狱。
-          """
+          2. PS5 网络保持自动获取，进入 **设置 → 用户指南与健康安全 → 用户指南**，首次确认证书后按 **`×`** 即可离线越狱。
+          3. 如为**日版锁区 PS5**，越狱后在后台 **推送载荷 → 日版锁区 PS5 与装机一键工具箱** 可按需一键安装简体中文、FTP、安全激活离线远程游玩、弹出配对码或安装 14.xx 媒体栏离线 App（默认全关闭，不越权改动机内配置）。
+
+          ## 标准包体构成（全部开源可验签）
+
+          | 组成 | 约占体积 | 说明 |
+          | :--- | :---: | :--- |
+          | 核心防更新 + 透明托管 + 45 条官方 Sony OUI | ~85 KB | 纯 Shell / LuCI 脚本与中文词典 |
+          | 离线越狱网页（ElNino 14.00–14.42 + Relapse ≤ 13.60 + Payload Manager） | ~3.1 MB | 无需外网，打开用户指南即越狱 |
+          | 日版锁区与装机四件套（简中 / FTP / 防丢号远程游玩激活 / 配对码） | ~150 KB | 含本项目开源 C 源码（`extras-src/`） |
+          | 14.00–14.42 媒体栏离线越狱 App 安装器（`ELNA00001`） | ~2.42 MB | 官方原版，重启后媒体栏直点越狱 |
+
+          <details>
+          <summary>小闪存路由器 / 纯代码审计用户：可选零二进制精简包（-core，约 {fmt_mb(core_ipk)}）</summary>
+
+          仅包含路由器核心防更新、45 条 Sony OUI 自动发现、LuCI 界面与透明托管引擎，**不含任何 `.elf` / `.bin` 上游二进制文件**（适合 16 MB 小闪存路由或习惯自行放置越狱网页的用户；与标准包互斥，自动替代）：
+
+          - `opkg`（QWRT / OpenWrt ≤ 24.10）：`{core_ipk.name}`（{fmt_mb(core_ipk)}）
+          - `apk`（OpenWrt 25.12+）：`{core_apk.name}`（{fmt_mb(core_apk)}）
+
+          </details>
+          """)
           Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
           PY
           if gh release view "$TAG" >/dev/null 2>&1; then

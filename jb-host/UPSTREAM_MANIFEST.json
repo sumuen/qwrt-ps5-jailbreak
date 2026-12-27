@@ -83,11 +83,15 @@
       "repo": "eymenhuda/elnino-autoloader",
       "track": "release",
       "pinned_tag": "elnino-v1.0.6",
-      "notes": "Unified payloads/autoload.elf binary is byte-identical between elnino-v1.0.5 and elnino-v1.0.6.",
+      "notes": "Ships both autoload.elf (byte-identical between v1.0.5 and v1.0.6) and the official Media-tab offline app installer eymenhuda-elninoautoloader.elf (ELNA00001).",
       "bundled_files": [
         {
           "path": "jb-host/www/elnino/payloads/autoload.elf",
           "sha256": "33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529"
+        },
+        {
+          "path": "jb-host/www/extras/eymenhuda-elninoautoloader.elf",
+          "sha256": "6769b9d98fea6404e05abab11ba4c0409256c0bb49d50ebb9fdc66578edeead7"
         }
       ]
     },
@@ -107,7 +111,7 @@
       "repo": "dyadf/luci-app-ps5block",
       "track": "release",
       "pinned_tag": "v1.6.0",
-      "notes": "Customized to 2.2.2-qwrt; tracks upstream update-blocker domain and nftables fixes.",
+      "notes": "Customized to 2.3.0-qwrt; tracks upstream update-blocker domain and nftables fixes.",
       "bundled_files": []
     },
     {
@@ -121,6 +125,20 @@
         {
           "path": "jb-host/www/extras/syslang-zh-Hans-v0.3b.elf",
           "sha256": "03e5fd471735fd05d6774b64c0e3e133894787b4ce87df56d5be5e51141720de"
+        }
+      ]
+    },
+    {
+      "id": "ftpsrv",
+      "label": "PS5 FTP Server (ftpsrv)",
+      "repo": "ps5-payload-dev/ftpsrv",
+      "track": "release",
+      "pinned_tag": "v0.23",
+      "notes": "Optional opt-in PS5 FTP server (:2121) bundled for Payload Manager one-click or auto-install.",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/extras/ftpsrv-ps5.elf",
+          "sha256": "93a20d6279e41af4a3d7c5d19edfa7954711a30e6dee921f7a33f3e447ef2ab9"
         }
       ]
     },

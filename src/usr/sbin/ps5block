@@ -9,7 +9,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.2.2"
+VERSION="2.3.0"
 TABLE="ps5block"
 SHARE="/usr/share/ps5block"
 OUI_FILE="$SHARE/oui.txt"
@@ -424,24 +424,35 @@ jb_payload_delay_ms() {
 }
 
 jb_auto_zh_hans() { [ "$(cfg jb_auto_zh_hans 0)" = "1" ] && echo 1 || echo 0; }
+jb_auto_ftpsrv() { [ "$(cfg jb_auto_ftpsrv 0)" = "1" ] && echo 1 || echo 0; }
 
-jb_zh_elf_path() {
-	local r
-	if [ -n "${PS5BLOCK_ZH_ELF:-}" ] && [ -r "$PS5BLOCK_ZH_ELF" ]; then
-		echo "$PS5BLOCK_ZH_ELF"
+jb_extra_elf_path() { # $1 = syslang | ftpsrv | rp_activate | rp_pin | elnino_app
+	local key="$1" env_path="" fname="" r
+	case "$key" in
+		syslang)     env_path="${PS5BLOCK_ZH_ELF:-}";          fname="syslang-zh-Hans-v0.3b.elf" ;;
+		ftpsrv)      env_path="${PS5BLOCK_FTP_ELF:-}";         fname="ftpsrv-ps5.elf" ;;
+		rp_activate) env_path="${PS5BLOCK_RP_ACTIVATE_ELF:-}"; fname="rp_fg_activate_v4.elf" ;;
+		rp_pin)      env_path="${PS5BLOCK_RP_PIN_ELF:-}";      fname="rp_pin_notify.elf" ;;
+		elnino_app)  env_path="${PS5BLOCK_ELNINO_APP_ELF:-}";  fname="eymenhuda-elninoautoloader.elf" ;;
+		*) return 1 ;;
+	esac
+	if [ -n "$env_path" ] && [ -r "$env_path" ]; then
+		echo "$env_path"
 		return 0
 	fi
 	r="$(jb_root)"
-	if [ -r "$r/extras/syslang-zh-Hans-v0.3b.elf" ]; then
-		echo "$r/extras/syslang-zh-Hans-v0.3b.elf"
+	if [ -r "$r/extras/$fname" ]; then
+		echo "$r/extras/$fname"
 		return 0
 	fi
-	if [ -r "$JB_DEFAULT_ROOT/extras/syslang-zh-Hans-v0.3b.elf" ]; then
-		echo "$JB_DEFAULT_ROOT/extras/syslang-zh-Hans-v0.3b.elf"
+	if [ -r "$JB_DEFAULT_ROOT/extras/$fname" ]; then
+		echo "$JB_DEFAULT_ROOT/extras/$fname"
 		return 0
 	fi
 	return 1
 }
+
+jb_zh_elf_path() { jb_extra_elf_path syslang; }
 
 jb_payload_valid_name() {
 	case "$1" in
@@ -626,8 +637,9 @@ jb_host_sync() {
 	pmode="$(jb_payload_mode)"
 	pdir="$(jb_payload_dir)"
 	pdelay="$(jb_payload_delay_ms)"
-	local auto_zh
+	local auto_zh auto_ftp
 	auto_zh="$(jb_auto_zh_hans)"
+	auto_ftp="$(jb_auto_ftpsrv)"
 
 	if [ ! -r "$root/index.html" ]; then
 		log "WARN: jb-host root not ready: $root/index.html"
@@ -657,6 +669,7 @@ JB_PAYLOAD_DIR='$pdir'
 JB_PAYLOAD_DELAY_MS='$pdelay'
 JB_SERVED_DIR='$JB_SERVED_DIR'
 JB_AUTO_ZH_HANS='$auto_zh'
+JB_AUTO_FTPSRV='$auto_ftp'
 EOF
 	mv "$JB_ENV_FILE.tmp" "$JB_ENV_FILE"
 
@@ -1706,8 +1719,8 @@ pldmgr_http_post_empty() { # $1=ip $2=port $3=path
 	return $rc
 }
 
-pldmgr_extract_syslang_entry() { # stdin: /list_payloads JSON -> prints "<slot>\t<path>" if found
-	awk '
+pldmgr_extract_payload_entry() { # $1=ere_pattern $2=default_slot stdin: /list_payloads JSON -> prints "<slot>\t<path>"
+	awk -v pat="$1" -v dslot="$2" '
 	/"slot"[[:space:]]*:/ {
 		s = $0
 		sub(/.*"slot"[[:space:]]*:[[:space:]]*"/, "", s)
@@ -1718,8 +1731,8 @@ pldmgr_extract_syslang_entry() { # stdin: /list_payloads JSON -> prints "<slot>\
 		p = $0
 		sub(/.*"path"[[:space:]]*:[[:space:]]*"/, "", p)
 		sub(/".*/, "", p)
-		if (tolower(cur_slot) ~ /syslang/ || tolower(p) ~ /syslang/) {
-			printf "%s\t%s\n", (cur_slot != "" ? cur_slot : "local/syslang-zh-hans"), p
+		if (tolower(cur_slot) ~ pat || tolower(p) ~ pat) {
+			printf "%s\t%s\n", (cur_slot != "" ? cur_slot : dslot), p
 			exit
 		}
 	}'
@@ -1746,7 +1759,7 @@ pldmgr_extract_config_field() { # $1=key stdin: /get_config JSON
 	}'
 }
 
-pldmgr_emit_zh_json() { # rc status ip port slot installed autoload_added launched error
+pldmgr_emit_ensure_json() { # rc status ip port slot installed autoload_added launched error
 	local rc="$1" st="$2" ip="$3" port="$4" slot="$5" inst="$6" al="$7" lnch="$8" err="$9"
 	printf '{"result":%s,"status":"%s","ip":"%s","port":%s,"slot":"%s","installed":%s,"autoload_added":%s,"launched":%s,"error":"%s"}\n' \
 		"$rc" "$(pldmgr_json_esc "$st")" "$(pldmgr_json_esc "$ip")" "$port" "$(pldmgr_json_esc "$slot")" \
@@ -1756,8 +1769,9 @@ pldmgr_emit_zh_json() { # rc status ip port slot installed autoload_added launch
 		"$(pldmgr_json_esc "$err")"
 }
 
-pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
-	local target="$1" mode="${2:-apply}" wait_sec="${3:-0}"
+pldmgr_ensure_bundled() { # target extra_key match_pat upload_name default_slot default_path [auto|apply] [wait_sec]
+	local target="$1" extra_key="$2" match_pat="$3" upload_name="$4" default_slot="$5" default_path="$6"
+	local mode="${7:-apply}" wait_sec="${8:-0}"
 	local ip port elf_file list_json hit slot elf_path cfg_json al_en al_list new_list
 	local installed=0 autoload_added=0 launched=0 waited=0 has_token=0 status="already_ready"
 
@@ -1767,17 +1781,17 @@ pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
 	port="$(pldmgr_port)"
 
 	if [ -z "$target" ]; then
-		pldmgr_emit_zh_json 2 "no_ip" "" "$port" "" 0 0 0 "missing target"
+		pldmgr_emit_ensure_json 2 "no_ip" "" "$port" "" 0 0 0 "missing target"
 		return 2
 	fi
 	ip="$(payload_ip "$target" 2>/dev/null)"
 	if [ -z "$ip" ]; then
-		pldmgr_emit_zh_json 3 "no_ip" "" "$port" "" 0 0 0 "no IP found for target"
+		pldmgr_emit_ensure_json 3 "no_ip" "" "$port" "" 0 0 0 "no IP found for target"
 		return 3
 	fi
-	elf_file="$(jb_zh_elf_path 2>/dev/null)"
+	elf_file="$(jb_extra_elf_path "$extra_key" 2>/dev/null)"
 	if [ -z "$elf_file" ] || [ ! -r "$elf_file" ]; then
-		pldmgr_emit_zh_json 2 "missing_asset" "$ip" "$port" "" 0 0 0 "bundled syslang-zh-Hans-v0.3b.elf not found"
+		pldmgr_emit_ensure_json 2 "missing_asset" "$ip" "$port" "" 0 0 0 "bundled ${upload_name} not found (install full package or check jb_host_root)"
 		return 2
 	fi
 
@@ -1788,38 +1802,38 @@ pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
 	done
 
 	list_json="$(pldmgr_http_get "$ip" "$port" "/list_payloads")" || {
-		pldmgr_emit_zh_json 4 "offline" "$ip" "$port" "" 0 0 0 "Payload Manager ($ip:$port) is not reachable"
+		pldmgr_emit_ensure_json 4 "offline" "$ip" "$port" "" 0 0 0 "Payload Manager ($ip:$port) is not reachable"
 		return 4
 	}
 
-	hit="$(printf '%s\n' "$list_json" | pldmgr_extract_syslang_entry)"
+	hit="$(printf '%s\n' "$list_json" | pldmgr_extract_payload_entry "$match_pat" "$default_slot")"
 	if [ -z "$hit" ]; then
-		if ! pldmgr_http_post_file "$ip" "$port" "/manage:upload?filename=syslang-zh-Hans-v0.3b.elf&mode=new" "$elf_file" >/dev/null; then
-			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "" 0 0 0 "failed to upload syslang-zh-Hans-v0.3b.elf to Payload Manager"
+		if ! pldmgr_http_post_file "$ip" "$port" "/manage:upload?filename=${upload_name}&mode=new" "$elf_file" >/dev/null; then
+			pldmgr_emit_ensure_json 1 "failed" "$ip" "$port" "" 0 0 0 "failed to upload ${upload_name} to Payload Manager"
 			return 1
 		fi
 		installed=1
 		list_json="$(pldmgr_http_get "$ip" "$port" "/list_payloads")" || true
-		hit="$(printf '%s\n' "$list_json" | pldmgr_extract_syslang_entry)"
+		hit="$(printf '%s\n' "$list_json" | pldmgr_extract_payload_entry "$match_pat" "$default_slot")"
 		if [ -z "$hit" ]; then
-			hit="local/syslang-zh-hans	/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf"
+			hit="${default_slot}	${default_path}"
 		fi
-		log "installed syslang-zh-Hans-v0.3b.elf into Payload Manager on $ip:$port"
+		log "installed ${upload_name} into Payload Manager on $ip:$port"
 	fi
 
 	slot="$(printf '%s\n' "$hit" | cut -f1)"
 	elf_path="$(printf '%s\n' "$hit" | cut -f2)"
-	[ -n "$slot" ] || slot="local/syslang-zh-hans"
-	[ -n "$elf_path" ] || elf_path="/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf"
+	[ -n "$slot" ] || slot="$default_slot"
+	[ -n "$elf_path" ] || elf_path="$default_path"
 
 	cfg_json="$(pldmgr_http_get "$ip" "$port" "/get_config")" || {
-		pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to read Payload Manager config"
+		pldmgr_emit_ensure_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to read Payload Manager config"
 		return 1
 	}
 	al_en="$(printf '%s\n' "$cfg_json" | pldmgr_extract_config_field AUTOLOAD_ENABLED)"
 	al_list="$(printf '%s\n' "$cfg_json" | pldmgr_extract_config_field AUTOLOAD_LIST)"
 
-	if printf ',%s,\n' "$al_list" | grep -iqE ",[^,]*syslang[^,]*,"; then
+	if printf ',%s,\n' "$al_list" | grep -iqE ",[^,]*(${match_pat})[^,]*,"; then
 		has_token=1
 	fi
 
@@ -1833,7 +1847,7 @@ pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
 		fi
 		if ! pldmgr_http_post_json "$ip" "$port" "/set_config" \
 			"{\"AUTOLOAD_ENABLED\":true,\"AUTOLOAD_LIST\":\"$(pldmgr_json_esc "$new_list")\"}" >/dev/null; then
-			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to update Payload Manager autoload config"
+			pldmgr_emit_ensure_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to update Payload Manager autoload config"
 			return 1
 		fi
 		autoload_added=1
@@ -1845,7 +1859,7 @@ pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
 			launched=1
 			log "launched $elf_path on $ip:$port"
 		elif [ "$mode" = "apply" ]; then
-			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" "$autoload_added" 0 "installed/configured but failed to launch payload"
+			pldmgr_emit_ensure_json 1 "failed" "$ip" "$port" "$slot" "$installed" "$autoload_added" 0 "installed/configured but failed to launch payload"
 			return 1
 		fi
 	fi
@@ -1857,8 +1871,88 @@ pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
 	else
 		status="already_ready"
 	fi
-	pldmgr_emit_zh_json 0 "$status" "$ip" "$port" "$slot" "$installed" "$autoload_added" "$launched" ""
+	pldmgr_emit_ensure_json 0 "$status" "$ip" "$port" "$slot" "$installed" "$autoload_added" "$launched" ""
 	return 0
+}
+
+pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
+	pldmgr_ensure_bundled "$1" "syslang" "syslang" "syslang-zh-Hans-v0.3b.elf" \
+		"local/syslang-zh-hans" "/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf" \
+		"${2:-apply}" "${3:-0}"
+}
+
+pldmgr_ensure_ftp() { # <mac|ip> [auto|apply] [wait_sec]
+	pldmgr_ensure_bundled "$1" "ftpsrv" "ftpsrv" "ftpsrv-ps5.elf" \
+		"local/ftpsrv" "/data/pldmgr/payloads/local/ftpsrv/ftpsrv-ps5.elf" \
+		"${2:-apply}" "${3:-0}"
+}
+
+pldmgr_post_jb() { # <mac|ip> [wait_sec] — runs enabled opt-in Payload Manager helpers sequentially
+	local target="$1" wait_sec="${2:-0}" rc=0 next_wait="$wait_sec"
+	if [ "$(jb_auto_ftpsrv)" = "1" ]; then
+		pldmgr_ensure_ftp "$target" auto "$next_wait" >/dev/null || rc=$?
+		next_wait=0
+	fi
+	if [ "$(jb_auto_zh_hans)" = "1" ]; then
+		pldmgr_ensure_zh "$target" auto "$next_wait" >/dev/null || rc=$?
+	fi
+	return $rc
+}
+
+extra_emit_json() { # rc status ip port extra size error
+	printf '{"result":%s,"status":"%s","ip":"%s","port":%s,"extra":"%s","size":%s,"error":"%s"}\n' \
+		"$1" "$(pldmgr_json_esc "$2")" "$(pldmgr_json_esc "$3")" "$4" "$(pldmgr_json_esc "$5")" "$6" "$(pldmgr_json_esc "$7")"
+}
+
+extra_send_json() { # <mac|ip> <rp_activate|rp_pin|elnino_app|syslang|ftpsrv>
+	local target="$1" extra="$2" ip port file sz rc
+	port="$(payload_port)"
+	case "$extra" in
+		rp_activate|rp_pin|elnino_app|syslang|ftpsrv) ;;
+		*)
+			extra_emit_json 2 "bad_extra" "" "$port" "$extra" 0 "unsupported bundled extra key: $extra"
+			return 2
+			;;
+	esac
+	if [ -z "$target" ]; then
+		extra_emit_json 2 "no_ip" "" "$port" "$extra" 0 "missing target"
+		return 2
+	fi
+	ip="$(payload_ip "$target" 2>/dev/null)"
+	if [ -z "$ip" ]; then
+		extra_emit_json 3 "no_ip" "" "$port" "$extra" 0 "no IP found for target"
+		return 3
+	fi
+	file="$(jb_extra_elf_path "$extra" 2>/dev/null)"
+	if [ -z "$file" ] || [ ! -r "$file" ]; then
+		extra_emit_json 2 "missing_asset" "$ip" "$port" "$extra" 0 "bundled extra ELF ($extra) not present in this build"
+		return 2
+	fi
+	command -v nc >/dev/null 2>&1 || {
+		extra_emit_json 1 "failed" "$ip" "$port" "$extra" 0 "nc not found"
+		return 1
+	}
+	if [ "${PS5BLOCK_SKIP_PORTCHECK:-0}" != "1" ]; then
+		if ! port_open "$ip" "$port"; then
+			log "bundled extra '$extra' not sent: $ip:$port closed"
+			extra_emit_json 4 "closed" "$ip" "$port" "$extra" 0 "port $ip:$port closed (run jailbreak / elfldr first)"
+			return 4
+		fi
+	fi
+	sz="$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
+	case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+	log "sending bundled extra '$extra' ($sz bytes) to $ip:$port"
+	nc_to "${PS5BLOCK_NC_TIMEOUT:-25}" "$ip" "$port" < "$file"
+	rc=$?
+	case "$rc" in 124|137|143) rc=0 ;; esac
+	if [ "$rc" = "0" ]; then
+		log "bundled extra '$extra' sent to $ip:$port"
+		extra_emit_json 0 "sent" "$ip" "$port" "$extra" "$sz" ""
+		return 0
+	fi
+	log "bundled extra '$extra' to $ip:$port failed (rc=$rc)"
+	extra_emit_json "$rc" "failed" "$ip" "$port" "$extra" "$sz" "failed to send payload over TCP (rc=$rc)"
+	return $rc
 }
 
 # --------------------------------------------------------- live activity --
@@ -2237,7 +2331,15 @@ EOF
 		json_add_string root "$jb_rt"
 		json_add_boolean root_ready "$jb_rt_ok"
 		json_add_boolean auto_zh_hans "$(jb_auto_zh_hans)"
+		json_add_boolean auto_ftpsrv "$(jb_auto_ftpsrv)"
 		jb_zh_elf_path >/dev/null 2>&1 && json_add_boolean zh_payload_ready 1 || json_add_boolean zh_payload_ready 0
+		json_add_object extras
+			jb_extra_elf_path syslang >/dev/null 2>&1 && json_add_boolean syslang 1 || json_add_boolean syslang 0
+			jb_extra_elf_path ftpsrv >/dev/null 2>&1 && json_add_boolean ftpsrv 1 || json_add_boolean ftpsrv 0
+			jb_extra_elf_path rp_activate >/dev/null 2>&1 && json_add_boolean rp_activate 1 || json_add_boolean rp_activate 0
+			jb_extra_elf_path rp_pin >/dev/null 2>&1 && json_add_boolean rp_pin 1 || json_add_boolean rp_pin 0
+			jb_extra_elf_path elnino_app >/dev/null 2>&1 && json_add_boolean elnino_app 1 || json_add_boolean elnino_app 0
+		json_close_object
 		json_add_string lan_ip "$jb_lip"
 		json_add_int http_port "$jb_hp"
 		json_add_int https_port "$jb_hsp"
@@ -2559,6 +2661,12 @@ Usage: ps5block <command>
   jb-payload-send <MAC|IP> <file> send a payload from router autoload directory to PS5
   pldmgr-ensure-zh <MAC|IP> [auto|apply] [wait_sec]
                                   ensure ps5-syslang zh-Hans v0.3b is installed & in Payload Manager autoload
+  pldmgr-ensure-ftp <MAC|IP> [auto|apply] [wait_sec]
+                                  ensure ftpsrv v0.23 (:2121) is installed & in Payload Manager autoload
+  pldmgr-post-jb <MAC|IP> [wait_sec]
+                                  run enabled opt-in post-jailbreak Payload Manager helpers
+  extra-send <MAC|IP> <rp_activate|rp_pin|elnino_app>
+                                  send bundled starter/JP-locked ELF payload to loader port (JSON)
   stop                            remove runtime rules and fw4 persistence
   teardown                        remove everything (rules, dnsmasq entries, cron)
 EOF
@@ -2586,6 +2694,9 @@ case "$cmd" in
 	jb-payload-delete) with_lock jb_payload_delete "$1" ;;
 	jb-payload-send)   with_lock jb_payload_send "$1" "$2" ;;
 	pldmgr-ensure-zh)  pldmgr_ensure_zh "$1" "$2" "$3" ;;
+	pldmgr-ensure-ftp) pldmgr_ensure_ftp "$1" "$2" "$3" ;;
+	pldmgr-post-jb)    pldmgr_post_jb "$1" "$2" ;;
+	extra-send)        with_lock extra_send_json "$1" "$2" ;;
 	status)        status_text ;;
 	status-json)   status_json ;;
 	detect)        detect_consoles | awk 'BEGIN { print "MAC               IP               HOSTNAME             BY       ONLINE  REPEATER" }

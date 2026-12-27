@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -78,6 +79,7 @@ class TestJbHttpPayloadApi(unittest.TestCase):
         delay_ms: int = 20000,
         jb_mode: str = "auto",
         auto_zh_hans: str = "0",
+        auto_ftpsrv: str = "0",
     ) -> None:
         content = (
             f"JB_ROOT='{self.jb_root}'\n"
@@ -90,6 +92,7 @@ class TestJbHttpPayloadApi(unittest.TestCase):
             f"JB_PAYLOAD_DELAY_MS='{delay_ms}'\n"
             f"JB_SERVED_DIR='{self.served_dir}'\n"
             f"JB_AUTO_ZH_HANS='{auto_zh_hans}'\n"
+            f"JB_AUTO_FTPSRV='{auto_ftpsrv}'\n"
         )
         self.env_file.write_text(content, encoding="utf-8")
 
@@ -230,15 +233,19 @@ class TestJbHttpPayloadApi(unittest.TestCase):
         self.assertEqual(manifest["mode"], "pldmgr")
         self.assertEqual(manifest["delay_ms"], 15000)
 
-    def test_pldmgr_ensure_zh_opt_in_and_cooldown(self) -> None:
-        # Off by default: must never queue
-        st_off, _, body_off = self.invoke_cgi("GET", "/pldmgr/ensure-zh?wait=1", {"REMOTE_ADDR": "192.168.3.210"})
-        self.assertEqual(st_off, "200 OK")
-        self.assertEqual(json.loads(body_off), {"enabled": False, "queued": False})
+    def test_pldmgr_post_jb_opt_in_and_cooldown(self) -> None:
+        # Off by default: neither /pldmgr/ensure-zh nor /pldmgr/post-jb may queue
+        for endpoint in ("/pldmgr/ensure-zh?wait=1", "/pldmgr/post-jb?wait=1"):
+            st_off, _, body_off = self.invoke_cgi("GET", endpoint, {"REMOTE_ADDR": "192.168.3.210"})
+            self.assertEqual(st_off, "200 OK")
+            self.assertEqual(
+                json.loads(body_off),
+                {"enabled": False, "queued": False, "auto_zh_hans": False, "auto_ftpsrv": False},
+            )
 
-        # Enabled: queues once with mock ps5block and respects 20s cooldown on immediate retry
-        self.write_jb_env(payload_mode="pldmgr", auto_zh_hans="1")
-        call_log = self.base / "zh-auto.log"
+        # Enabled (FTP only or both): queues once with mock ps5block and respects 20s cooldown
+        self.write_jb_env(payload_mode="pldmgr", auto_zh_hans="0", auto_ftpsrv="1")
+        call_log = self.base / "post-jb-auto.log"
         fake_bin = self.base / "fake-ps5block"
         fake_bin.write_text(
             f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{call_log}'\n",
@@ -248,13 +255,15 @@ class TestJbHttpPayloadApi(unittest.TestCase):
 
         st_on, _, body_on = self.invoke_cgi(
             "GET",
-            "/pldmgr/ensure-zh?wait=1",
+            "/pldmgr/post-jb?wait=1",
             {"REMOTE_ADDR": "192.168.3.210", "PS5BLOCK_BIN": str(fake_bin)},
         )
         self.assertEqual(st_on, "200 OK")
         parsed_on = json.loads(body_on)
         self.assertTrue(parsed_on["enabled"])
         self.assertTrue(parsed_on["queued"])
+        self.assertFalse(parsed_on["auto_zh_hans"])
+        self.assertTrue(parsed_on["auto_ftpsrv"])
         self.assertEqual(parsed_on["wait_sec"], 25)
 
         st_dup, _, body_dup = self.invoke_cgi(
@@ -327,7 +336,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.2.2")
+        self.assertEqual(ver_proc.stdout.strip(), "2.3.0")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -525,6 +534,154 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_pldmgr_ensure_ftp_and_extra_send(self) -> None:
+        import socket
+
+        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe_sock.connect(("192.0.2.1", 80))
+            bind_ip = probe_sock.getsockname()[0]
+        finally:
+            probe_sock.close()
+
+        sample_ftp = b"\x7fELF-ftpsrv-v0.23-test"
+        ftp_file = self.base / "ftpsrv-ps5.elf"
+        ftp_file.write_bytes(sample_ftp)
+
+        state: dict[str, object] = {
+            "items": [],
+            "config": {"AUTOLOAD_ENABLED": True, "AUTOLOAD_LIST": "local/kstuff"},
+            "uploaded_bytes": b"",
+            "launched": [],
+        }
+
+        class MockFtpPldmgrHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:
+                if self.headers.get("X-PLDMGR-Request") != "1":
+                    self.send_response(403)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                if self.path == "/list_payloads":
+                    payload = json.dumps({"items": state["items"]}, indent=2).encode("utf-8")
+                elif self.path == "/get_config":
+                    payload = json.dumps(state["config"]).encode("utf-8")
+                else:
+                    self.send_response(404)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length) if length > 0 else b""
+                if self.path.startswith("/manage:upload?"):
+                    state["uploaded_bytes"] = body
+                    state["items"] = [
+                        {
+                            "slot": "local/ftpsrv",
+                            "path": "/data/pldmgr/payloads/local/ftpsrv/ftpsrv-ps5.elf",
+                        }
+                    ]
+                    reply = b"OK"
+                elif self.path == "/set_config":
+                    state["config"] = json.loads(body.decode("utf-8"))
+                    reply = b"OK"
+                elif self.path.startswith("/loadpayload:"):
+                    cast_launched = state["launched"]
+                    assert isinstance(cast_launched, list)
+                    cast_launched.append(self.path.split(":", 1)[1])
+                    reply = b"OK"
+                else:
+                    self.send_response(404)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(reply)
+
+        server = HTTPServer((bind_ip, 0), MockFtpPldmgrHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            extra = {
+                "PS5BLOCK_PLDMGR_PORT": str(port),
+                "PS5BLOCK_FTP_ELF": str(ftp_file),
+            }
+            res = self.run_cli("pldmgr-ensure-ftp", bind_ip, "auto", extra_env=extra)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            parsed = json.loads(res.stdout)
+            self.assertEqual(parsed["status"], "installed")
+            self.assertTrue(parsed["installed"])
+            self.assertTrue(parsed["autoload_added"])
+            self.assertTrue(parsed["launched"])
+            self.assertEqual(state["uploaded_bytes"], sample_ftp)
+            self.assertEqual(
+                state["config"],
+                {"AUTOLOAD_ENABLED": True, "AUTOLOAD_LIST": "local/kstuff,local/ftpsrv"},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Test extra-send with mock nc
+        nc_sent = self.base / "extra-sent.bin"
+        mock_nc = self.mock_bin / "nc"
+        mock_nc.write_text(
+            "#!/bin/sh\n"
+            f"OUT='{nc_sent}'\n"
+            'if [ "${MOCK_NC_CLOSED:-0}" = "1" ]; then exit 1; fi\n'
+            'cat > "$OUT"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        mock_nc.chmod(mock_nc.stat().st_mode | stat.S_IXUSR)
+
+        sample_rp = b"\x7fELF-rp-fg-activate-v4-test"
+        rp_file = self.base / "rp_fg_activate_v4.elf"
+        rp_file.write_bytes(sample_rp)
+
+        bad_key = self.run_cli("extra-send", "192.168.3.111", "unknown_key")
+        self.assertEqual(bad_key.returncode, 2)
+        self.assertEqual(json.loads(bad_key.stdout)["status"], "bad_extra")
+
+        closed_extra = self.run_cli(
+            "extra-send",
+            "192.168.3.111",
+            "rp_activate",
+            extra_env={"PS5BLOCK_RP_ACTIVATE_ELF": str(rp_file), "MOCK_NC_CLOSED": "1"},
+        )
+        self.assertEqual(closed_extra.returncode, 4)
+        self.assertEqual(json.loads(closed_extra.stdout)["status"], "closed")
+
+        sent_extra = self.run_cli(
+            "extra-send",
+            "192.168.3.111",
+            "rp_activate",
+            extra_env={"PS5BLOCK_RP_ACTIVATE_ELF": str(rp_file)},
+        )
+        self.assertEqual(sent_extra.returncode, 0, sent_extra.stdout + sent_extra.stderr)
+        sent_parsed = json.loads(sent_extra.stdout)
+        self.assertEqual(sent_parsed["status"], "sent")
+        self.assertEqual(sent_parsed["extra"], "rp_activate")
+        self.assertEqual(sent_parsed["size"], len(sample_rp))
+        self.assertEqual(nc_sent.read_bytes(), sample_rp)
+
     def test_sony_oui_registry_includes_latest_ps5_slim_prefixes(self) -> None:
         oui_lines = [
             line.strip().lower()
@@ -534,6 +691,63 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.assertGreaterEqual(len(oui_lines), 45)
         for prefix in ("54:e6:fd", "b4:1f:4d", "c0:15:1b", "98:fa:2e"):
             self.assertIn(prefix, oui_lines)
+
+    def test_dual_tier_packaging_and_sanitized_extras(self) -> None:
+        extras_dir = REPO_ROOT / "jb-host/www/extras"
+        expected_extras = (
+            "syslang-zh-Hans-v0.3b.elf",
+            "ftpsrv-ps5.elf",
+            "rp_fg_activate_v4.elf",
+            "rp_pin_notify.elf",
+            "eymenhuda-elninoautoloader.elf",
+        )
+        for fname in expected_extras:
+            blob = (extras_dir / fname).read_bytes()
+            self.assertTrue(blob.startswith(b"\x7fELF"), f"{fname} missing ELF header")
+
+        # Verify public extras-src/ contains zero personal usernames or private LAN IPs
+        for src_file in (REPO_ROOT / "extras-src").rglob("*"):
+            if not src_file.is_file():
+                continue
+            txt = src_file.read_text(encoding="utf-8", errors="ignore").lower()
+            for forbidden_tok in ("xiaomu", "192.168.3.", "jkingw"):
+                self.assertNotIn(forbidden_tok, txt, f"Sanitization leak {forbidden_tok!r} in {src_file}")
+
+        # Build standard + blob-free core .ipk into temp directory and inspect contents
+        out_dir = self.base / "dual-dist"
+        subprocess.run(
+            ["python3", str(REPO_ROOT / "tools/build_release.py"), "--skip-apk", "--out-dir", str(out_dir)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        std_ipk = next(out_dir.glob("luci-app-ps5block_*.ipk"))
+        core_ipk = next(out_dir.glob("luci-app-ps5block-core_*.ipk"))
+
+        def read_ipk(pkg: Path) -> tuple[str, set[str]]:
+            with tarfile.open(pkg, "r:gz") as outer:
+                ctrl_tar = outer.extractfile("./control.tar.gz")
+                assert ctrl_tar is not None
+                with tarfile.open(fileobj=ctrl_tar, mode="r:gz") as ctf:
+                    ctrl_file = ctf.extractfile("./control")
+                    assert ctrl_file is not None
+                    ctrl_text = ctrl_file.read().decode("utf-8")
+                data_tar = outer.extractfile("./data.tar.gz")
+                assert data_tar is not None
+                with tarfile.open(fileobj=data_tar, mode="r:gz") as dtf:
+                    return ctrl_text, set(dtf.getnames())
+
+        std_ctrl, std_files = read_ipk(std_ipk)
+        core_ctrl, core_files = read_ipk(core_ipk)
+
+        self.assertIn("Conflicts: luci-app-ps5block-core", std_ctrl)
+        self.assertIn("Conflicts: luci-app-ps5block", core_ctrl)
+        self.assertIn("Provides: luci-app-ps5block", core_ctrl)
+        for fname in expected_extras:
+            self.assertIn(f"./usr/share/ps5block/jb-host/www/extras/{fname}", std_files)
+        self.assertEqual(
+            [f for f in core_files if f.lower().endswith((".elf", ".bin")) or "/jb-host/" in f],
+            [],
+        )
 
 
 class TestFrontendAndUiContracts(unittest.TestCase):

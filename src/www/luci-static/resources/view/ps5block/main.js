@@ -24,6 +24,8 @@ var callJbPayloadSave = rpc.declare({ object: 'ps5block', method: 'jb_payload_sa
 var callJbPayloadDelete = rpc.declare({ object: 'ps5block', method: 'jb_payload_delete', params: [ 'name' ], expect: { '': {} } });
 var callJbPayloadSend = rpc.declare({ object: 'ps5block', method: 'jb_payload_send', params: [ 'target', 'name' ], expect: { '': {} } });
 var callPldmgrEnsureZh = rpc.declare({ object: 'ps5block', method: 'pldmgr_ensure_zh', params: [ 'target', 'mode' ], expect: { '': {} } });
+var callPldmgrEnsureFtp = rpc.declare({ object: 'ps5block', method: 'pldmgr_ensure_ftp', params: [ 'target', 'mode' ], expect: { '': {} } });
+var callExtraSend = rpc.declare({ object: 'ps5block', method: 'extra_send', params: [ 'target', 'extra' ], expect: { '': {} } });
 
 var PAYLOAD_PATH = '/tmp/ps5block-payload/upload.bin';
 
@@ -409,6 +411,8 @@ return view.extend({
 				ui.addNotification(null, E('p', [ _('Simplified Chinese patch is already installed and enabled in autoload on %s; launched it again.').format(label) ]), 'info');
 			} else if (st === 'offline') {
 				ui.addNotification(null, E('p', [ _('Payload Manager (:8084) on %s is not reachable. Run jailbreak on the PS5 first.').format(label) ]), 'warning');
+			} else if (st === 'missing_asset') {
+				ui.addNotification(null, E('p', [ _('Bundled Simplified Chinese payload is not included in the core package. Switch to the full package to use one-click tools.') ]), 'warning');
 			} else if (st === 'no_ip') {
 				ui.addNotification(null, E('p', [ _('No IP address found for this PS5; make sure it is powered on and connected.') ]), 'warning');
 			} else {
@@ -416,6 +420,85 @@ return view.extend({
 			}
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', [ _('Simplified Chinese helper failed: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
+		});
+	},
+
+	ensureFtpHelper: function(target, label) {
+		if (!target) {
+			ui.addNotification(null, E('p', [ _('Select a PS5 or enter its IP address first.') ]), 'warning');
+			return Promise.resolve();
+		}
+		label = label || target;
+		return callPldmgrEnsureFtp(target, 'apply').then(function(reply) {
+			var st = reply && reply.status;
+			if (st === 'installed') {
+				ui.addNotification(null, E('p', [ _('Installed FTP server (ftpsrv v0.23) on %s, added it to autoload, and started port 2121.').format(label) ]), 'info');
+			} else if (st === 'configured') {
+				ui.addNotification(null, E('p', [ _('FTP server was already installed on %s; added it to Payload Manager autoload and started it.').format(label) ]), 'info');
+			} else if (st === 'already_ready') {
+				ui.addNotification(null, E('p', [ _('FTP server is already installed and enabled in autoload on %s; started it again.').format(label) ]), 'info');
+			} else if (st === 'offline') {
+				ui.addNotification(null, E('p', [ _('Payload Manager (:8084) on %s is not reachable. Run jailbreak on the PS5 first.').format(label) ]), 'warning');
+			} else if (st === 'missing_asset') {
+				ui.addNotification(null, E('p', [ _('Bundled ftpsrv payload is not included in the core package. Switch to the full package to use one-click tools.') ]), 'warning');
+			} else if (st === 'no_ip') {
+				ui.addNotification(null, E('p', [ _('No IP address found for this PS5; make sure it is powered on and connected.') ]), 'warning');
+			} else {
+				ui.addNotification(null, E('p', [ _('FTP helper failed: %s').format((reply && (reply.error || reply.result)) || '?') ]), 'danger');
+			}
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('FTP helper failed: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
+		});
+	},
+
+	sendExtraPayload: function(target, label, extraKey, port) {
+		if (!target) {
+			ui.addNotification(null, E('p', [ _('Select a PS5 or enter its IP address first.') ]), 'warning');
+			return Promise.resolve();
+		}
+		port = port || 9021;
+		label = label || target;
+		if (extraKey === 'rp_activate') {
+			var rpWarn = [
+				_('Activate offline Remote Play on the active PS5 user?'),
+				'',
+				_('• Built for Japan region-locked PS5 (writes registry safely without wiping users on reboot).'),
+				_('• IMPORTANT: If this user already has game saves, create a new local user and reboot once first, then activate the new user instead.'),
+				_('• Reboot the PS5 once after activation before pairing Remote Play.')
+			].join('\n');
+			if (!window.confirm(rpWarn))
+				return Promise.resolve();
+		} else if (extraKey === 'elnino_app') {
+			var appWarn = [
+				_('Install the offline Media-tab jailbreak app (ELNA00001, FW 14.00–14.42)?'),
+				'',
+				_('The PS5 will briefly open its browser to cache the offline files. Wait until it finishes, then reboot the PS5 once to see the app under Media.')
+			].join('\n');
+			if (!window.confirm(appWarn))
+				return Promise.resolve();
+		}
+		return callExtraSend(target, extraKey).then(function(reply) {
+			var st = reply && reply.status;
+			if (st === 'sent' || (reply && reply.result === 0)) {
+				if (extraKey === 'rp_activate')
+					ui.addNotification(null, E('p', [ _('Sent safe Remote Play activation payload to %s. Check the PS5 notification, then reboot the PS5 once before pairing.').format(label) ]), 'info');
+				else if (extraKey === 'rp_pin')
+					ui.addNotification(null, E('p', [ _('Sent Remote Play pairing PIN payload to %s. Read the 8-digit PIN and Base64 Account ID on your PS5 screen (if error 0x80fc1041 appears, reboot once after activation).').format(label) ]), 'info');
+				else if (extraKey === 'elnino_app')
+					ui.addNotification(null, E('p', [ _('Sent offline Media-tab app installer (ELNA00001) to %s. Wait for the PS5 browser to finish caching, then reboot once.').format(label) ]), 'info');
+				else
+					ui.addNotification(null, E('p', [ _('Payload sent to %s (%d bytes) and cleaned up from the router.').format(label, (reply && reply.size) || 0) ]), 'info');
+			} else if (st === 'closed') {
+				ui.addNotification(null, E('p', [ _('Port %d on %s is not listening; nothing was sent. Start the payload loader on your PS5 first.').format(port, target) ]), 'warning');
+			} else if (st === 'missing_asset') {
+				ui.addNotification(null, E('p', [ _('This built-in tool is not included in the core package. Install the standard all-in-one package to enable it.') ]), 'warning');
+			} else if (st === 'no_ip') {
+				ui.addNotification(null, E('p', [ _('No IP address found for this PS5; make sure it is powered on and connected.') ]), 'warning');
+			} else {
+				ui.addNotification(null, E('p', [ _('Sending built-in tool failed: %s').format((reply && (reply.error || reply.result)) || '?') ]), 'danger');
+			}
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('Sending built-in tool failed: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
 		});
 	},
 
@@ -891,30 +974,89 @@ return view.extend({
 				E('div', { 'class': 'ps5jb-actions', 'style': 'margin-bottom:12px' }, libActions),
 				E('div', { 'class': 'ps5jb-table-wrap' }, [ libTable ])
 			]),
-			E('div', { 'class': 'ps5jb-card' }, [
-				E('div', { 'class': 'ps5jb-hero-top' }, [
-					E('h3', { 'style': 'margin:0' }, _('Simplified Chinese Helper (Japan Region-Locked PS5)')),
-					jb.auto_zh_hans ? badge('ok', _('Auto-detect on')) : badge('off', _('Manual only'))
-				]),
-				E('p', { 'style': 'opacity:.85;margin-top:8px' },
-					_('Checks Payload Manager (:8084) on the target PS5 for ps5-syslang. If missing, automatically uploads bundled syslang-zh-Hans v0.3b (FW ≤ 14.42), adds it to AUTOLOAD_LIST, and switches the system UI to Simplified Chinese.')),
-				E('div', { 'class': 'ps5jb-actions' }, [
+			(function() {
+				var ex = jb.extras || {};
+				var hasZh = (ex.syslang !== undefined) ? !!ex.syslang : !!jb.zh_payload_ready;
+				var hasFtp = !!ex.ftpsrv;
+				var hasRpAct = !!ex.rp_activate;
+				var hasRpPin = !!ex.rp_pin;
+				var hasElApp = !!ex.elnino_app;
+				var hasAnyExtra = hasZh || hasFtp || hasRpAct || hasRpPin || hasElApp;
+
+				var toolBadges = [];
+				if (!hasAnyExtra) {
+					toolBadges.push(badge('warn', _('Core build (no bundled ELFs)')));
+				} else {
+					if (jb.auto_zh_hans) toolBadges.push(badge('ok', _('Auto-ZH on')));
+					if (jb.auto_ftpsrv) toolBadges.push(badge('ok', _('Auto-FTP on')));
+					if (!jb.auto_zh_hans && !jb.auto_ftpsrv) toolBadges.push(badge('off', _('Manual trigger')));
+				}
+
+				var toolBtns = [
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
-						'click': ui.createHandlerFn(this, function() {
+						'disabled': !hasZh ? 'disabled' : null,
+						'click': ui.createHandlerFn(self, function() {
 							var ip = getTarget();
 							return self.ensureZhHelper(ip, getLabel(ip));
 						})
-					}, _('Detect, Install & Add to Autoload')),
-					!jb.auto_zh_hans ? E('button', {
+					}, _('Install Simplified Chinese & Autoload')),
+					E('button', {
+						'class': 'cbi-button cbi-button-apply',
+						'disabled': !hasFtp ? 'disabled' : null,
+						'click': ui.createHandlerFn(self, function() {
+							var ip = getTarget();
+							return self.ensureFtpHelper(ip, getLabel(ip));
+						})
+					}, _('Install FTP (:2121) & Autoload')),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'disabled': !hasRpAct ? 'disabled' : null,
+						'click': ui.createHandlerFn(self, function() {
+							var ip = getTarget();
+							return self.sendExtraPayload(ip, getLabel(ip), 'rp_activate', port);
+						})
+					}, _('Activate Offline Remote Play (JP-Safe)')),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'disabled': !hasRpPin ? 'disabled' : null,
+						'click': ui.createHandlerFn(self, function() {
+							var ip = getTarget();
+							return self.sendExtraPayload(ip, getLabel(ip), 'rp_pin', port);
+						})
+					}, _('Show Remote Play Pairing PIN')),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'disabled': !hasElApp ? 'disabled' : null,
+						'click': ui.createHandlerFn(self, function() {
+							var ip = getTarget();
+							return self.sendExtraPayload(ip, getLabel(ip), 'elnino_app', port);
+						})
+					}, _('Install 14.xx Offline Media App'))
+				];
+
+				if (hasAnyExtra && (!jb.auto_zh_hans || !jb.auto_ftpsrv)) {
+					toolBtns.push(E('button', {
 						'class': 'cbi-button',
 						'click': function(ev) {
 							ev.preventDefault();
 							self.switchTab('settings');
 						}
-					}, _('Enable Auto-Detect in Settings')) : ''
-				])
-			])
+					}, _('Auto-Install Settings')));
+				}
+
+				return E('div', { 'class': 'ps5jb-card' }, [
+					E('div', { 'class': 'ps5jb-hero-top' }, [
+						E('h3', { 'style': 'margin:0' }, _('Japan Region-Locked PS5 & Starter Toolbox')),
+						E('div', { 'class': 'ps5jb-console-btns', 'style': 'margin-top:0' }, toolBadges)
+					]),
+					E('p', { 'style': 'opacity:.85;margin-top:8px' },
+						_('One-click open-source tools for Japan region-locked PS5 and fresh setups. Language & FTP install via Payload Manager (:8084); Remote Play & Media app push via loader port %d.').format(port)),
+					!hasAnyExtra ? E('p', { 'style': 'opacity:.85;margin-top:4px' },
+						_('You are running the blob-free core package. Install the standard package or upload payloads manually above.')) : '',
+					E('div', { 'class': 'ps5jb-actions' }, toolBtns)
+				]);
+			})()
 		]);
 	},
 
@@ -1280,6 +1422,11 @@ return view.extend({
 
 		o = s.taboption('jb_host', form.Flag, 'jb_auto_zh_hans', _('Auto-install Simplified Chinese (Japan region-locked PS5)'),
 			_('Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ps5-syslang zh-Hans v0.3b into autoload if missing.'));
+		o.default = '0';
+		o.rmempty = false;
+
+		o = s.taboption('jb_host', form.Flag, 'jb_auto_ftpsrv', _('Auto-install FTP server (ftpsrv v0.23 :2121)'),
+			_('Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ftpsrv v0.23 into autoload if missing.'));
 		o.default = '0';
 		o.rmempty = false;
 

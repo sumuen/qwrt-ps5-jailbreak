@@ -63,6 +63,9 @@ config ps5block 'main'
 	# Optional (opt-in, default 0): auto-install ps5-syslang zh-Hans v0.3b into Payload Manager (:8084)
 	# and add it to AUTOLOAD_LIST for Japan region-locked PS5 consoles
 	option jb_auto_zh_hans '0'
+	# Optional (opt-in, default 0): auto-install ftpsrv v0.23 (:2121) into Payload Manager (:8084)
+	# and add it to AUTOLOAD_LIST after jailbreak
+	option jb_auto_ftpsrv '0'
 
 # Consoles added by hand (or excluded from auto-detection with enabled '0')
 #config console

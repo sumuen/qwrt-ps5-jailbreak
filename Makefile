@@ -9,7 +9,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ps5block
-PKG_VERSION:=2.2.2
+PKG_VERSION:=2.3.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
@@ -30,9 +30,9 @@ define Package/luci-app-ps5block
 endef
 
 define Package/luci-app-ps5block/description
-  All-in-one PS5 system/game update blocker and offline transparent jailbreak host
-  (ElNino 14.00-14.42 + Relapse <=13.60 + Payload Manager v0.6.6) for QWRT / OpenWrt
-  routers with 100% Simplified Chinese and English support.
+  All-in-one PS5 system/game update blocker, offline transparent jailbreak host
+  (ElNino 14.00-14.42 + Relapse <=13.60 + Payload Manager v0.6.6), and optional
+  Japan region-locked starter toolbox for QWRT / OpenWrt routers (ZH/EN).
 endef
 
 define Build/Prepare

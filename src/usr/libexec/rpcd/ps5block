@@ -1,15 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# rpcd backend for luci-app-ps5block (2.0-qwrt: OpenClash + Local Transparent JB Host)
+# rpcd backend for luci-app-ps5block (2.3-qwrt: OpenClash + Local Transparent JB Host + Toolbox)
 
-# shellcheck disable=SC2154 # en, mac, ip, action, name, target are set by json_get_var
+# shellcheck disable=SC2154 # en, mac, ip, action, name, target, mode, extra are set by json_get_var
 . /usr/share/libubox/jshn.sh
 
 ok() { json_init; json_add_int result "${1:-0}"; [ -n "$2" ] && json_add_string error "$2"; json_dump; }
 
 case "$1" in
 list)
-	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" } }'
+	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" }, "pldmgr_ensure_ftp": { "target": "str", "mode": "str" }, "extra_send": { "target": "str", "extra": "str" } }'
 	;;
 call)
 	case "$2" in
@@ -125,6 +125,19 @@ call)
 		json_get_var target target; json_get_var mode mode
 		case "$mode" in auto|apply) ;; *) mode="apply" ;; esac
 		/usr/sbin/ps5block pldmgr-ensure-zh "$target" "$mode"
+		;;
+	pldmgr_ensure_ftp)
+		read -r input
+		json_load "$input"
+		json_get_var target target; json_get_var mode mode
+		case "$mode" in auto|apply) ;; *) mode="apply" ;; esac
+		/usr/sbin/ps5block pldmgr-ensure-ftp "$target" "$mode"
+		;;
+	extra_send)
+		read -r input
+		json_load "$input"
+		json_get_var target target; json_get_var extra extra
+		/usr/sbin/ps5block extra-send "$target" "$extra"
 		;;
 	esac
 	;;

@@ -58,7 +58,7 @@ jobs:
           done
           (cd jb-host && sha256sum -c SHA256SUMS.txt >/dev/null)
 
-      - name: Build all-in-one .ipk (opkg) and .apk (OpenWrt 25.12+ apk v3)
+      - name: Build standard & core .ipk (opkg) and .apk (OpenWrt 25.12+ apk v3)
         run: |
           set -euo pipefail
           python3 tools/build_release.py
@@ -66,19 +66,49 @@ jobs:
           python3 - <<'PY'
           import tarfile
           from pathlib import Path
-          ipk = next(Path("dist").glob("*.ipk"))
-          with tarfile.open(ipk, "r:gz") as outer:
-              data_tar = outer.extractfile("./data.tar.gz")
-              with tarfile.open(fileobj=data_tar, mode="r:gz") as inner:
-                  names = set(inner.getnames())
+
+          dist = Path("dist")
+          std_ipk = next(dist.glob("luci-app-ps5block_*.ipk"))
+          core_ipk = next(dist.glob("luci-app-ps5block-core_*.ipk"))
+          std_apk = next(dist.glob("luci-app-ps5block-[0-9]*.apk"))
+          core_apk = next(dist.glob("luci-app-ps5block-core-*.apk"))
+
+          def ipk_entries(pkg: Path) -> set[str]:
+              with tarfile.open(pkg, "r:gz") as outer:
+                  data_tar = outer.extractfile("./data.tar.gz")
+                  with tarfile.open(fileobj=data_tar, mode="r:gz") as inner:
+                      return set(inner.getnames())
+
+          std_names = ipk_entries(std_ipk)
           for must in (
               "./usr/sbin/ps5block",
               "./usr/share/ps5block/jb-host/www/index.html",
               "./usr/share/ps5block/jb-host/www/inject.html",
               "./usr/share/ps5block/jb-host/www/relapse/payloads/pldmgr.elf",
               "./usr/share/ps5block/jb-host/www/elnino/payloads/autoload.elf",
+              "./usr/share/ps5block/jb-host/www/extras/syslang-zh-Hans-v0.3b.elf",
+              "./usr/share/ps5block/jb-host/www/extras/ftpsrv-ps5.elf",
+              "./usr/share/ps5block/jb-host/www/extras/rp_fg_activate_v4.elf",
+              "./usr/share/ps5block/jb-host/www/extras/rp_pin_notify.elf",
+              "./usr/share/ps5block/jb-host/www/extras/eymenhuda-elninoautoloader.elf",
           ):
-              assert must in names, f"Missing {must} inside {ipk.name}"
-          print(f"Verified all-in-one payload files inside {ipk.name}")
+              assert must in std_names, f"Missing {must} inside {std_ipk.name}"
+
+          core_names = ipk_entries(core_ipk)
+          for must in (
+              "./usr/sbin/ps5block",
+              "./usr/share/ps5block/oui.txt",
+              "./www/luci-static/resources/view/ps5block/main.js",
+          ):
+              assert must in core_names, f"Missing {must} inside {core_ipk.name}"
+          forbidden = [
+              n for n in core_names
+              if n.lower().endswith((".elf", ".bin")) or "/jb-host/" in n
+          ]
+          assert not forbidden, f"Blob-free core package leaked binaries: {forbidden}"
+          print(
+              f"Verified standard ({std_ipk.name}, {std_apk.name}) and blob-free core "
+              f"({core_ipk.name}, {core_apk.name})."
+          )
           PY
           ls -lh dist/

@@ -1,6 +1,6 @@
 # 工作原理与网络架构说明
 
-本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.2-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
+本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.3.0-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
 
 ## 1. 三重防更新防线与代理协同
 
@@ -51,7 +51,12 @@
   - 每次向 `127.0.0.1:9021` 发起 `/?uri=`（兼容旧版 `elfldr` 无 CORS 头并防双发）后，轮询 `/payloads/list` 等待路由器确认 `served > baseline`，再倒计时 `jb_payload_delay_ms`（默认 `20000 ms`）发送下一个载荷，为 `kstuff` 等异步补丁留足执行时间，避免连续注入卡死。
 - **LuCI 载荷库管理**：在「服务 → PS5 越狱 → 推送载荷」中可直接上传（支持可选自定义顺序文件名）、查看下载回执次数、一键手动推送至 PS5（保留库内原文件）或删除。
 
-## 5. 官方 Sony IEEE OUI 自动入网与可选简体中文助手（`v2.2.2`）
+## 5. 官方 Sony IEEE OUI 自动入网、日版锁区工具箱与双档位打包（`v2.3.0`）
 
 - **45 条官方 IEEE MA-L Sony OUI 同步**：`src/usr/share/ps5block/oui.txt` 与 Wireshark IEEE `manuf`（Sony Interactive Entertainment Inc.）保持 45 条全量同步，覆盖 2025–2026 新款 PS5 Slim / Pro（含 `54:e6:fd`、`b4:1f:4d`、`c0:15:1b` 等新前缀），配合 `/etc/hotplug.d/dhcp/90-ps5block` 实现插网线即 2 秒自动捕获防护；并由 `UPSTREAM_MANIFEST.json`（`wireshark_oui`）纳入持续上游漂移追踪。
-- **可选 Payload Manager 简体中文助手（默认关闭 `jb_auto_zh_hans=0`）**：内置官方 `owendswang/ps5-syslang v0.3b`（`jb-host/www/extras/syslang-zh-Hans-v0.3b.elf`，支持至 FW 14.42）。勾选「越狱后自动安装并启用简体中文」后，越狱页完成后向 `/pldmgr/ensure-zh` 发起不阻塞请求，由路由器纯 POSIX Shell（`curl` 优先、无 `curl` 自动回退 `nc` 裸 HTTP/1.1）幂等查询 PS5 `:8084` Payload Manager：缺失时上传并保留既有自启项追加 `local/syslang-zh-hans`，首次安装自动执行切换；也可在 LuCI「推送载荷」页随时一键检查/启用。
+- **日版锁区 PS5 与装机一键工具箱（全部默认关闭/按需触发）**：
+  - **自动可选（Payload Manager `:8084`）**：`jb_auto_zh_hans`（`owendswang/ps5-syslang v0.3b`）与 `jb_auto_ftpsrv`（`ps5-payload-dev/ftpsrv v0.23 :2121`）默认均为 `0`。勾选后越狱完成触发 `/pldmgr/post-jb`（兼容 `/pldmgr/ensure-zh`），由纯 POSIX Shell（`curl` 优先、无 `curl` 自动回退 `nc` 裸 HTTP/1.1）幂等查询 PS5 `:8084` 并保留既有自启顺序追加缺失项。
+  - **显式手动触发（`elfldr :9021`）**：`extras-src/` 开源纯注册表安全远程游玩激活（`rp_fg_activate_v4.elf`，零 `config.dat` 改写、附既有存档建新号提醒）、远程游玩 8 位配对码 + RFC 4648 单 `=` Base64 弹窗（`rp_pin_notify.elf`），以及官方 14.00–14.42 媒体栏离线越狱 App 安装器（`eymenhuda-elninoautoloader.elf` / `ELNA00001`）。
+- **双档位可复现打包（`tools/build_release.py`）**：
+  - 标准完整包 `luci-app-ps5block`（约 5.8 MB）：包含全部离线越狱页与工具箱；
+  - 零二进制精简包 `luci-app-ps5block-core`（约 75 KB，`Conflicts/Provides: luci-app-ps5block`）：仅打包纯脚本与 LuCI，不含任何 `.elf`/`.bin` 或 `jb-host` 静态资源；LuCI 通过 `status-json` 中的 `jb_host.extras` 标志自动降级禁用未内置按钮。

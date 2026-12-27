@@ -617,6 +617,57 @@ NEW_ZH = {
     "Auto-install Simplified Chinese (Japan region-locked PS5)": "自动检测并安装简体中文（日版锁区 PS5）",
     "Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ps5-syslang zh-Hans v0.3b into autoload if missing.":
         "可选开关（默认关闭）。越狱后自动检测 PS5 的 Payload Manager（:8084），若缺失中文补丁则自动安装内置 ps5-syslang v0.3b 并加入自动加载。",
+
+    # v2.3.0 Japan region-locked & starter toolbox + dual-tier (-core) strings
+    "Bundled Simplified Chinese payload is not included in the core package. Switch to the full package to use one-click tools.":
+        "当前为精简代码包（-core），未内置简体中文载荷。如需一键工具箱请安装标准完整包。",
+    "Installed FTP server (ftpsrv v0.23) on %s, added it to autoload, and started port 2121.":
+        "已在 %s 安装 FTP 服务（ftpsrv v0.23）、写入自动加载并启动 2121 端口。",
+    "FTP server was already installed on %s; added it to Payload Manager autoload and started it.":
+        "%s 已安装 FTP 服务，已补入 Payload Manager 自动加载并启动。",
+    "FTP server is already installed and enabled in autoload on %s; started it again.":
+        "%s 的 FTP 服务已安装并在自动加载中，已重新触发启动。",
+    "Bundled ftpsrv payload is not included in the core package. Switch to the full package to use one-click tools.":
+        "当前为精简代码包（-core），未内置 ftpsrv 载荷。如需一键工具箱请安装标准完整包。",
+    "FTP helper failed: %s": "FTP 助手执行失败：%s",
+    "Activate offline Remote Play on the active PS5 user?": "确定为当前登录的 PS5 用户激活离线远程游玩（Remote Play）吗？",
+    "• Built for Japan region-locked PS5 (writes registry safely without wiping users on reboot).":
+        "• 专为日版锁区 PS5 设计（纯注册表安全写入，重启不丢账号）。",
+    "• IMPORTANT: If this user already has game saves, create a new local user and reboot once first, then activate the new user instead.":
+        "• 重要提示：如果当前账号已有游戏存档，请先新建本地用户并重启一次 PS5，再切到新账号执行激活。",
+    "• Reboot the PS5 once after activation before pairing Remote Play.":
+        "• 激活完成后请先重启一次 PS5，再获取远程游玩配对码。",
+    "Install the offline Media-tab jailbreak app (ELNA00001, FW 14.00–14.42)?":
+        "确定为 PS5（14.00–14.42）安装媒体栏离线越狱 App（ELNA00001）吗？",
+    "The PS5 will briefly open its browser to cache the offline files. Wait until it finishes, then reboot the PS5 once to see the app under Media.":
+        "发送后 PS5 会自动弹出浏览器缓存离线文件，请耐心等待完成提示后重启一次 PS5，即可在「媒体」栏直接点击越狱。",
+    "Sent safe Remote Play activation payload to %s. Check the PS5 notification, then reboot the PS5 once before pairing.":
+        "已向 %s 推送安全远程游玩激活载荷。请查看 PS5 左上角提示，完成后先重启一次 PS5 再配对。",
+    "Sent Remote Play pairing PIN payload to %s. Read the 8-digit PIN and Base64 Account ID on your PS5 screen (if error 0x80fc1041 appears, reboot once after activation).":
+        "已向 %s 推送远程游玩配对码载荷。请查看 PS5 屏幕弹窗显示的 8 位 PIN 码与 Base64 账号 ID（若提示 0x80fc1041，请先重启一次 PS5 再试）。",
+    "Sent offline Media-tab app installer (ELNA00001) to %s. Wait for the PS5 browser to finish caching, then reboot once.":
+        "已向 %s 推送媒体栏离线 App 安装器（ELNA00001）。请等待 PS5 浏览器缓存完毕后重启一次。",
+    "This built-in tool is not included in the core package. Install the standard all-in-one package to enable it.":
+        "当前为精简代码包（-core），未内置该工具载荷。安装标准完整包即可一键使用。",
+    "Sending built-in tool failed: %s": "推送内置工具失败：%s",
+    "Japan Region-Locked PS5 & Starter Toolbox": "日版锁区 PS5 与装机一键工具箱",
+    "Core build (no bundled ELFs)": "精简包（未内置载荷）",
+    "Auto-ZH on": "自动简中已开",
+    "Auto-FTP on": "自动 FTP 已开",
+    "Manual trigger": "按需手动触发",
+    "One-click open-source tools for Japan region-locked PS5 and fresh setups. Language & FTP install via Payload Manager (:8084); Remote Play & Media app push via loader port %d.":
+        "面向日版锁区 PS5 与新机开荒的一键开源工具箱：简体中文与 FTP 自动写入 Payload Manager（:8084）自启；远程游玩与媒体栏离线 App 经 %d 端口推送。",
+    "You are running the blob-free core package. Install the standard package or upload payloads manually above.":
+        "当前安装的是纯代码精简包（-core），未内置二进制载荷；如需一键使用请换装标准完整包，或在上方手动上传推送。",
+    "Install Simplified Chinese & Autoload": "安装简体中文并自启",
+    "Install FTP (:2121) & Autoload": "安装 FTP（:2121）并自启",
+    "Activate Offline Remote Play (JP-Safe)": "安全激活离线远程游玩（日版防丢号）",
+    "Show Remote Play Pairing PIN": "弹出远程游玩配对码（PIN）",
+    "Install 14.xx Offline Media App": "安装 14.xx 媒体栏离线越狱 App",
+    "Auto-Install Settings": "设置越狱后自动安装",
+    "Auto-install FTP server (ftpsrv v0.23 :2121)": "越狱后自动安装 FTP 服务（ftpsrv v0.23 :2121）",
+    "Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ftpsrv v0.23 into autoload if missing.":
+        "可选开关（默认关闭）。越狱后自动检测 PS5 的 Payload Manager（:8084），若缺失 FTP 服务则自动安装内置 ftpsrv v0.23 并加入自动加载。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))
