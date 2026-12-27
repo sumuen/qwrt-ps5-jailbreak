@@ -1,6 +1,6 @@
 # 工作原理与网络架构说明
 
-本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.0-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
+本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.1-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
 
 ## 1. 三重防更新防线与代理协同
 

@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-27",
+  "components": [
+    {
+      "id": "elfldr",
+      "label": "PS5 ELF Loader (elfldr)",
+      "repo": "ps5-payload-dev/elfldr",
+      "track": "release",
+      "pinned_tag": "v0.28",
+      "pinned_commit": "569a642092ede64a5fc15f5f859d810bc20fe6e3",
+      "notes": "Both relapse/payloads/elfldr-ps5-1360.elf and elnino/elfldr.elf ship the Dec 21 2026 v0.28+ System V build (supports HTTP GET /?uri=http://..., CORS, pipe, enable_debug_mode, and FW 01.00-14.xx).",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/relapse/payloads/elfldr-ps5-1360.elf",
+          "sha256": "64f883bd4270f5d265df0761913db550dbe9e8910169e2e637033ed954bebea5",
+          "require_ascii": [
+            "Access-Control-Allow-Origin: *",
+            "enable_debug_mode failed"
+          ]
+        },
+        {
+          "path": "jb-host/www/elnino/elfldr.elf",
+          "sha256": "64f883bd4270f5d265df0761913db550dbe9e8910169e2e637033ed954bebea5",
+          "require_ascii": [
+            "Access-Control-Allow-Origin: *",
+            "enable_debug_mode failed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "relapse",
+      "label": "Relapse Exploit (<=13.60)",
+      "repo": "ntfargo/Relapse-Exploit",
+      "track": "commit",
+      "branch": "main",
+      "pinned_commit": "dd8e4e0914c5e9d066ee1f9b056be76cb992c8e0",
+      "notes": "Relapse static chain for FW <= 13.60 (with upgraded v0.28+ elfldr and local router autoload handoff).",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/relapse/payloads/kexp_2026_05_25.bin",
+          "sha256": "7cfb3a8cb86db67893c360ae3531f460f800e9f24039797038e6e81fc50f18a9"
+        }
+      ]
+    },
+    {
+      "id": "pldmgr",
+      "label": "PS5 Payload Manager",
+      "repo": "itsPLK/ps5-payload-manager",
+      "track": "release",
+      "pinned_tag": "v0.6.6",
+      "notes": "Bundled official Payload Manager ELF handed off after Relapse jailbreak in default pldmgr mode.",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/relapse/payloads/pldmgr.elf",
+          "sha256": "43817f3d8bc7ab7fde0d38b042b16bd5593999ffca00cbcceef0d9efde087e43"
+        }
+      ]
+    },
+    {
+      "id": "elnino",
+      "label": "ElNino (14.00-14.42)",
+      "repo": "BreadJS/elnino",
+      "track": "commit",
+      "branch": "main",
+      "pinned_commit": "c8f63be06bd127b2af18460a9482a6ba1ca77199",
+      "notes": "Synced with main including merged PR #54 (stability fixes) and PR #16 (batched beacon telemetry).",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/elnino/src/native/boot.fast.js",
+          "sha256": "152bd32846de344b8c32da3610b26c057465b7b63bc04ddc45f04c7dae8be500"
+        },
+        {
+          "path": "jb-host/www/elnino/src/webkit/arw.js",
+          "sha256": "59adb2bc01519467d06c83ffd27ff877748b9da2c38f3e32caf8c6ddf5ef1cb7"
+        }
+      ]
+    },
+    {
+      "id": "elnino-autoloader",
+      "label": "ElNino Autoloader",
+      "repo": "eymenhuda/elnino-autoloader",
+      "track": "release",
+      "pinned_tag": "elnino-v1.0.6",
+      "notes": "Unified payloads/autoload.elf binary is byte-identical between elnino-v1.0.5 and elnino-v1.0.6.",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/elnino/payloads/autoload.elf",
+          "sha256": "33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529"
+        }
+      ]
+    },
+    {
+      "id": "ha-elnino",
+      "label": "HA-Elnino Static Bundle Base",
+      "repo": "gangouskhan/HA-Elnino",
+      "track": "release",
+      "pinned_tag": "v0.5.2",
+      "pinned_commit": "5d092b65ce5468e6574a60ac63b13645b10d661a",
+      "notes": "Reference static bundle packaging upstream Relapse + ElNino assets.",
+      "bundled_files": []
+    },
+    {
+      "id": "luci-app-ps5block",
+      "label": "Upstream luci-app-ps5block",
+      "repo": "dyadf/luci-app-ps5block",
+      "track": "release",
+      "pinned_tag": "v1.6.0",
+      "notes": "Customized to 2.2.1-qwrt; tracks upstream update-blocker domain and nftables fixes.",
+      "bundled_files": []
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/BreadJS/elnino",
-  "commit": "e58691ef137a52636a1e100991cafd6851927a2f",
-  "packaged_date": "2026-12-25",
+  "commit": "c8f63be06bd127b2af18460a9482a6ba1ca77199",
+  "packaged_date": "2026-12-27",
   "supported_firmware": [
     "14.00",
     "14.10",
@@ -11,11 +11,11 @@
     "14.40",
     "14.42"
   ],
-  "scope": "Pinned BreadJS baseline plus the exact three runtime files from upstream PR #54 (unmerged stability branch), with the supplied local unified autoloader. Firmware data and ELF binaries remain unchanged.",
+  "scope": "Synced with BreadJS/elnino main commit c8f63be (merged PR #54 stability fixes + PR #16 batched beacon telemetry), with the supplied local unified autoloader and Router Autoload handoff.",
   "autoloader": {
     "repository": "https://github.com/eymenhuda/elnino-autoloader",
-    "release": "elnino-v1.0.5",
-    "source_archive": "elnino-autoloader-elnino-v1.0.5",
+    "release": "elnino-v1.0.6",
+    "source_archive": "elnino-autoloader-elnino-v1.0.6",
     "sha256": "33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529"
   },
   "local_changes": {
@@ -88,13 +88,13 @@
     "src/firmware/offsets/14.40.js": "319728cfe2dd8b586010532070b5fa4f574c0f6fbb38196f9d732b9662e6e726",
     "src/firmware/offsets/14.42.js": "b0e8da07741fdf2a26bcd0cda050f970377e2bab949da8b0dba5a055efb43319",
     "src/firmware/supported.js": "63088d81fbe02866c899dd188c4691d34cfcb55e70f30dd65b11094031e6a5e3",
-    "src/main.js": "7a468ce360872e47476fea9001b0093891930926fcdd82baa99d68172d7033cd",
+    "src/main.js": "22a502a6a3a34848ed9d187b27d4d682d9147aa623c4dfdeec420256afed716a",
     "src/native/arena.js": "85fce1569beaa39f4c142d33d26528463f6477257dceb82d74f094c943532b25",
-    "src/native/boot.fast.js": "2c2c883060d093ea76c1db6438bc877351da8848ee2d8a19f684776a412cbaa2",
+    "src/native/boot.fast.js": "152bd32846de344b8c32da3610b26c057465b7b63bc04ddc45f04c7dae8be500",
     "src/native/call.js": "ccddf01cd68eac51a50c7b5fa318840891bd54b3111509af75e67b4f21cde5f0",
     "src/native/rop.js": "b8ec6a0438941ba83797504b36358406e40ee86eb4116eb3456ce55f20f136d2",
     "src/userland.js": "b38b9cec9888ab27f67caca0ddb21c744f22e65073c97758324e51f107f22e09",
-    "src/webkit/arw.js": "d51f8d329162cdfedae356c5aa75ebb8b97b72dc288ebf9ae2726dcf73fecf98",
+    "src/webkit/arw.js": "59adb2bc01519467d06c83ffd27ff877748b9da2c38f3e32caf8c6ddf5ef1cb7",
     "src/webkit/fontranges-entry.js": "0e7ae1b19a4670a86968d01122318759e31f29b9000b9df3ab5d899a6a6a8e80",
     "styles.css": "d6427511b5e9f23323979574fcb79e9fb41f8ba6eef6e6301a098bbdbbe1f2b9"
   },

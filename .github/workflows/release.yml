@@ -20,6 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/build_lmo.py
+          python3 tools/check_upstream.py verify
           (cd jb-host && sha256sum -c SHA256SUMS.txt >/dev/null)
           python3 tools/build_release.py
           (cd dist && sha256sum -c SHA256SUMS.txt)

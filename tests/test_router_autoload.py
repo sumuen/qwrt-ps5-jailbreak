@@ -276,7 +276,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.2.0")
+        self.assertEqual(ver_proc.stdout.strip(), "2.2.1")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"

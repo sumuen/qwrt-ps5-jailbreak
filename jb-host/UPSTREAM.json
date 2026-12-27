@@ -1,8 +1,12 @@
 {
   "repository": "https://github.com/ntfargo/Relapse-Exploit",
   "commit": "dd8e4e0914c5e9d066ee1f9b056be76cb992c8e0",
-  "packaged_date": "2026-10-13",
-  "modified_upstream_files": [],
+  "packaged_date": "2026-12-27",
+  "modified_upstream_files": [
+    "payloads/elfldr-ps5-1360.elf (upgraded from Aug 3 2026 pre-v0.25 to Dec 21 2026 ps5-payload-dev/elfldr v0.28+ for HTTP GET /?uri= and CORS support)",
+    "payloads/pldmgr.elf (official ps5-payload-manager v0.6.6)",
+    "src/main.js (added :8084 guard, pldmgr auto-handoff, and Router Autoload directory mode)"
+  ],
   "sha256": {
     "LICENSE": "27733007935689bfd85e2a13aae08144377e385b9d2aec9b72de295b9a6218f0",
     "README.md": "7668e15b175a3c95f915e4b1517870523383970441cb2d1e7b241c1a01af075a",
@@ -40,11 +44,11 @@
     "offsets/9.20.js": "278580cde067cb876caff4a66fab445f64713dc04cf37ef708a8ad93bdde2a7b",
     "offsets/9.40.js": "be63f0e84d9dbc5fabdf278ea785e3403aea7051d575ab22e811c162f607761e",
     "offsets/9.60.js": "9dad0a62346d5c487ab0a5eebfeb710309535cd9dd3f83b5b6e437878b240273",
-    "payloads/elfldr-ps5-1360.elf": "de5dd480d12637527ba2d75e35de851adbb59c455293fa32588c492ef6b44b81",
+    "payloads/elfldr-ps5-1360.elf": "64f883bd4270f5d265df0761913db550dbe9e8910169e2e637033ed954bebea5",
     "payloads/kexp_2026_05_25.bin": "7cfb3a8cb86db67893c360ae3531f460f800e9f24039797038e6e81fc50f18a9",
     "src/firmware.js": "0266eb3ab0a674a83ddcd708f2bd2ff9cbde7aabac50d077f1baaad21b195bf4",
     "src/kexp.js": "bbbd824f23a654f0fb1860e13822a421e2feec1047b464b450c9770f92b42481",
-    "src/main.js": "0602d8565a6eaf2e7c9b8b132d6491d009047e37fbba23c85bdc15f5c6be4fd7",
+    "src/main.js": "c7193a071ce912e431f79bbd468e27edce4a8ed2c1fed27d7c8be48d2ae1d9c1",
     "src/relapse_exploit.js": "85f2999040a9ef99c27588fb7ad0cb6d1921bec2bc000094a3de9c48e45e1d3a",
     "src/rop.js": "5e07dccb8ebf059964c8d520c5df9ba1abe13b179167da77b7553ac5e47bbdb3",
     "src/site.js": "fcda36af0bb567d23fe894eaa3669f528d7ed327ec8e731288d51a13a62f0f19",
