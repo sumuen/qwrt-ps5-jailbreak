@@ -60,7 +60,7 @@ DOH4="1.1.1.1 1.0.0.1 1.1.1.2 1.0.0.2 1.1.1.3 1.0.0.3 8.8.8.8 8.8.4.4 9.9.9.9 14
 DOH6="2606:4700:4700::1111 2606:4700:4700::1001 2606:4700:4700::1112 2606:4700:4700::1002 2606:4700:4700::1113 2606:4700:4700::1003 2001:4860:4860::8888 2001:4860:4860::8844 2620:fe::fe 2620:fe::9 2620:fe::10 2620:fe::fe:10 2620:fe::11 2620:fe::fe:11 2a10:50c0::ad1:ff 2a10:50c0::ad2:ff 2a10:50c0::1:ff 2a10:50c0::2:ff 2620:119:35::35 2620:119:53::53 2a02:6b8::feed:0ff 2a02:6b8:0:1::feed:0ff 2a02:6b8::feed:bad 2a02:6b8:0:1::feed:bad 2606:1a40::2 2606:1a40:1::2 2a07:a8c0:: 2a07:a8c1:: 2a07:e340::2 2a07:e340::3 2a0d:2a00:1::2 2a0d:2a00:2::2"
 
 [ -f /lib/functions.sh ] && . /lib/functions.sh
-[ -f /usr/share/libubox/jshn.sh ] && . /usr/share/libubox/jshn.sh
+[ -f "${PS5BLOCK_JSHN:-/usr/share/libubox/jshn.sh}" ] && . "${PS5BLOCK_JSHN:-/usr/share/libubox/jshn.sh}"
 
 # ----------------------------------------------------------------- helpers --
 say() { [ -n "$QUIET" ] || echo "ps5block: $*"; }
@@ -1632,6 +1632,216 @@ pldmgr_port() {
 	echo "$p"
 }
 
+ftp_port() {
+	local p="${PS5BLOCK_FTP_PORT:-2121}"
+	case "$p" in ''|*[!0-9]*) p=2121 ;; esac
+	{ [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; } || p=2121
+	echo "$p"
+}
+
+probe_timeout() {
+	local to="${PS5BLOCK_PROBE_TIMEOUT:-1}"
+	case "$to" in ''|*[!0-9]*) to=1 ;; esac
+	[ "$to" -lt 1 ] && to=1
+	[ "$to" -gt 5 ] && to=5
+	echo "$to"
+}
+
+# Detect nc capabilities once per invocation so live probing works accurately on both
+# OpenWrt BusyBox nc (connect-timeout -w, no -z) and OpenBSD/ncat nc (-z -w).
+nc_probe_mode() {
+	local help_txt
+	command -v nc >/dev/null 2>&1 || { echo "none"; return; }
+	help_txt="$(nc -h 2>&1 || true)"
+	if printf '%s\n' "$help_txt" | grep -qE '(^|[[:space:],\[])-z([[:space:],\]]|$)'; then
+		echo "z"
+		return
+	fi
+	if printf '%s\n' "$help_txt" | grep -qE '(^|[[:space:],\[])-w([[:space:],N]|$)'; then
+		echo "w"
+		return
+	fi
+	help_txt="$(nc --help 2>&1 || true)"
+	if printf '%s\n' "$help_txt" | grep -qE '(^|[[:space:],\[])-w([[:space:],N]|$)'; then
+		echo "w"
+		return
+	fi
+	echo "plain"
+}
+
+nc_connect_timed() { # $1=connect_timeout $2=ip $3=port $4=nc_mode
+	local to="$1" ip="$2" port="$3" mode="$4" outer=$(( $1 + 1 ))
+	case "$mode" in
+		z|w)
+			if command -v timeout >/dev/null 2>&1; then
+				timeout "$outer" nc -w "$to" "$ip" "$port"
+			else
+				nc -w "$to" "$ip" "$port"
+			fi
+			;;
+		plain)
+			nc_to "$to" "$ip" "$port"
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# True TCP connect probe with zero false positives on offline/blackhole hosts:
+# - OpenBSD nc: -z -w <to> exits 0 only on completed TCP handshake, 1 on refused/timeout.
+# - BusyBox nc: -w <to> exits 1 after <to>s on connect timeout; outer timeout (<to>+1)
+#   only fires (124/137/143) when connect already succeeded and server held the open socket.
+tcp_probe_open() { # $1=ip $2=port $3=timeout $4=nc_mode
+	local ip="$1" port="$2" to="$3" mode="$4" rc
+	case "$mode" in
+		z)
+			nc -z -w "$to" "$ip" "$port" </dev/null >/dev/null 2>&1
+			return $?
+			;;
+		w)
+			nc_connect_timed "$to" "$ip" "$port" w </dev/null >/dev/null 2>&1
+			rc=$?
+			case "$rc" in 0|124|137|143) return 0 ;; *) return 1 ;; esac
+			;;
+		plain)
+			nc_to "$to" "$ip" "$port" </dev/null >/dev/null 2>&1
+			return $?
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+pldmgr_probe_open() { # $1=ip $2=port $3=timeout $4=nc_mode $5=tmp_file
+	local ip="$1" port="$2" to="$3" mode="$4" tmp="$5" max_t=$(( $3 + 1 )) rc
+	if [ "${PS5BLOCK_FORCE_NC_HTTP:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+		curl -fsS --connect-timeout "$to" --max-time "$max_t" -H 'X-PLDMGR-Request: 1' \
+			"http://${ip}:${port}/get_config" >/dev/null 2>&1
+		return $?
+	fi
+	[ "$mode" = "none" ] && return 1
+	printf 'GET /get_config HTTP/1.1\r\nHost: %s:%s\r\nX-PLDMGR-Request: 1\r\nConnection: close\r\n\r\n' "$ip" "$port" \
+		| nc_connect_timed "$to" "$ip" "$port" "$mode" 2>/dev/null \
+		| pldmgr_http_parse_nc "$tmp" >/dev/null
+	rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+ftp_probe_open() { # $1=ip $2=port $3=timeout $4=nc_mode
+	local ip="$1" port="$2" to="$3" mode="$4" line
+	case "$mode" in
+		z)
+			nc -z -w "$to" "$ip" "$port" </dev/null >/dev/null 2>&1
+			return $?
+			;;
+		w|plain)
+			# Send QUIT so ftpsrv closes cleanly in ~3ms instead of idling until outer timeout
+			line="$(printf 'QUIT\r\n' | nc_connect_timed "$to" "$ip" "$port" "$mode" 2>/dev/null | head -n 1)"
+			case "$line" in 220*) return 0 ;; *) return 1 ;; esac
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+host_ping_open() { # $1=ip $2=timeout
+	command -v ping >/dev/null 2>&1 || return 1
+	ping -c 1 -W "$2" "$1" >/dev/null 2>&1
+}
+
+# Probe one console IP concurrently across ICMP + pldmgr (:8084) + elfldr (:9021) + ftpsrv (:2121)
+# Writes: ip|reachable|pldmgr_open|elfldr_open|ftp_open|jb_state
+probe_console_ip() {
+	local ip="$1" elf_p="$2" pm_p="$3" ft_p="$4" to="$5" ncm="$6" pdir="$7"
+	local safe="$ip" p_ping p_pm p_elf p_ftp
+	local ok_ping=0 ok_pm=0 ok_elf=0 ok_ftp=0 reach=0 jbst="offline"
+
+	( host_ping_open "$ip" "$to" && echo 1 > "$pdir/${safe}.ping" || echo 0 > "$pdir/${safe}.ping" ) & p_ping=$!
+	( pldmgr_probe_open "$ip" "$pm_p" "$to" "$ncm" "$pdir/${safe}.pmtmp" && echo 1 > "$pdir/${safe}.pm" || echo 0 > "$pdir/${safe}.pm" ) & p_pm=$!
+	( tcp_probe_open "$ip" "$elf_p" "$to" "$ncm" && echo 1 > "$pdir/${safe}.elf" || echo 0 > "$pdir/${safe}.elf" ) & p_elf=$!
+	( ftp_probe_open "$ip" "$ft_p" "$to" "$ncm" && echo 1 > "$pdir/${safe}.ftp" || echo 0 > "$pdir/${safe}.ftp" ) & p_ftp=$!
+
+	wait "$p_ping" "$p_pm" "$p_elf" "$p_ftp" 2>/dev/null || wait
+	ok_ping="$(cat "$pdir/${safe}.ping" 2>/dev/null || echo 0)"
+	ok_pm="$(cat "$pdir/${safe}.pm" 2>/dev/null || echo 0)"
+	ok_elf="$(cat "$pdir/${safe}.elf" 2>/dev/null || echo 0)"
+	ok_ftp="$(cat "$pdir/${safe}.ftp" 2>/dev/null || echo 0)"
+
+	if [ "$ok_pm" = "1" ] || [ "$ok_elf" = "1" ] || [ "$ok_ftp" = "1" ]; then
+		reach=1
+		jbst="jailbroken"
+	elif [ "$ok_ping" = "1" ]; then
+		reach=1
+		jbst="not_jailbroken"
+	fi
+	printf '%s|%d|%d|%d|%d|%s\n' "$ip" "$reach" "$ok_pm" "$ok_elf" "$ok_ftp" "$jbst" > "$pdir/${safe}.res"
+}
+
+probe_ips_parallel() { # $1=space-separated IPv4 list $2=out_file
+	local ips="$1" out="$2" pdir elf_p pm_p ft_p to ncm ip
+	: > "$out"
+	[ "${PS5BLOCK_SKIP_PROBE:-0}" = "1" ] && return 0
+	[ -n "$ips" ] || return 0
+	pdir="$STATE_DIR/probe.$$"
+	mkdir -p "$pdir" 2>/dev/null || return 0
+	elf_p="$(payload_port)"
+	pm_p="$(pldmgr_port)"
+	ft_p="$(ftp_port)"
+	to="$(probe_timeout)"
+	ncm="$(nc_probe_mode)"
+	for ip in $(printf '%s\n' $ips | sort -u); do
+		valid_ip4_single "$ip" || continue
+		probe_console_ip "$ip" "$elf_p" "$pm_p" "$ft_p" "$to" "$ncm" "$pdir" &
+	done
+	wait
+	cat "$pdir"/*.res > "$out" 2>/dev/null || true
+	rm -rf "$pdir"
+}
+
+console_probe_json() { # [target] -> JSON summary of live console port readiness
+	local target="$1" ips="" ip out now elf_p pm_p ft_p first=1
+	local p_ip p_reach p_pm p_elf p_ftp p_jb
+	elf_p="$(payload_port)"
+	pm_p="$(pldmgr_port)"
+	ft_p="$(ftp_port)"
+	if [ -n "$target" ]; then
+		ip="$(payload_ip "$target" 2>/dev/null)"
+		if [ -z "$ip" ]; then
+			printf '{"result":3,"status":"no_ip","probed_at":%s,"payload_port":%s,"pldmgr_port":%s,"ftp_port":%s,"consoles":[]}\n' \
+				"$(date +%s)" "$elf_p" "$pm_p" "$ft_p"
+			return 3
+		fi
+		ips="$ip"
+	else
+		ips="$(active_ips | tr '\n' ' ')"
+	fi
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	out="$STATE_DIR/probe-cli.$$"
+	probe_ips_parallel "$ips" "$out"
+	now="$(date +%s)"
+	printf '{"result":0,"probed_at":%s,"payload_port":%s,"pldmgr_port":%s,"ftp_port":%s,"consoles":[' \
+		"$now" "$elf_p" "$pm_p" "$ft_p"
+	while IFS='|' read -r p_ip p_reach p_pm p_elf p_ftp p_jb; do
+		[ -n "$p_ip" ] || continue
+		[ "$first" = "1" ] && first=0 || printf ','
+		printf '{"ip":"%s","reachable":%s,"online":%s,"pldmgr_open":%s,"elfldr_open":%s,"ftp_open":%s,"jb_state":"%s"}' \
+			"$(pldmgr_json_esc "$p_ip")" \
+			"$([ "$p_reach" = "1" ] && echo true || echo false)" \
+			"$([ "$p_reach" = "1" ] && echo true || echo false)" \
+			"$([ "$p_pm" = "1" ] && echo true || echo false)" \
+			"$([ "$p_elf" = "1" ] && echo true || echo false)" \
+			"$([ "$p_ftp" = "1" ] && echo true || echo false)" \
+			"$(pldmgr_json_esc "$p_jb")"
+	done < "$out"
+	printf ']}\n'
+	rm -f "$out"
+	return 0
+}
+
 pldmgr_http_parse_nc() { # stdin: raw HTTP response -> stdout: body; rc=0 iff HTTP 2xx
 	local raw_tmp="$1" status_line code
 	cat > "$raw_tmp"
@@ -2018,6 +2228,8 @@ status_json() {
 	json_add_string mode "$mode"
 	json_add_boolean autodetect "$(cfg autodetect 1)"
 	json_add_int payload_port "$(payload_port)"
+	json_add_int pldmgr_port "$(pldmgr_port)"
+	json_add_int ftp_port "$(ftp_port)"
 	json_add_boolean applied "$applied"
 	json_add_boolean persisted "$([ -s "$FW4_PERSIST" ] && echo 1 || echo 0)"
 	json_add_string error "$(head -c 400 "$STATE_DIR/error" 2>/dev/null)"
@@ -2094,6 +2306,15 @@ status_json() {
 			}
 		}')"
 
+	# Kick off parallel live console reachability/port probes now so they overlap with OpenClash inspection
+	local probe_ips="" probe_out="$STATE_DIR/status-probe.$$" probe_pid="" probe_rows="" probed_at=0
+	probe_ips="$(printf '%s\n' "$merged" | awk -F'|' '$2 != "" && $2 != "-" { print $2 }' | sort -u | tr '\n' ' ')"
+	if [ "${PS5BLOCK_SKIP_PROBE:-0}" != "1" ] && [ -n "$probe_ips" ]; then
+		mkdir -p "$STATE_DIR" 2>/dev/null || true
+		probe_ips_parallel "$probe_ips" "$probe_out" &
+		probe_pid=$!
+	fi
+
 	# Inspect OpenClash early so console entries can carry per-console routing status
 	local oc_inst=0 oc_run=0 oc_core="" oc_rss=0 oc_en_mode="" oc_proxy_mode=""
 	local oc_v6_en=0 oc_v6_mode="" oc_v6_dns=0 oc_dns_redir="" oc_dns_port="7874" oc_lan_ac=""
@@ -2166,11 +2387,20 @@ status_json() {
 		esac
 	}
 
+	if [ -n "$probe_pid" ]; then
+		wait "$probe_pid" 2>/dev/null || true
+		[ -r "$probe_out" ] && probe_rows="$(cat "$probe_out" 2>/dev/null)"
+		rm -f "$probe_out"
+		probed_at="$(date +%s)"
+	fi
+	json_add_int probed_at "$probed_at"
+
 	local rep_warns=""
 	json_add_array consoles
 	while IFS='|' read -r m ip h how on man men nm am sh; do
 		[ -n "$m" ] || continue
 		local is_act=0 oc_st="inactive"
+		local live_on="$on" reach="$on" pm_open=0 elf_open=0 ft_open=0 jb_st="offline" p_line=""
 		case "$mode" in
 			global) [ "$enabled" = "1" ] && is_act=1 ;;
 			ip)     case "$act_i" in *" $ip "*) is_act=1 ;; esac ;;
@@ -2179,6 +2409,27 @@ status_json() {
 		if [ "$ip" != "-" ]; then
 			case " $watch_ips " in *" $ip "*) ;; *) watch_ips="${watch_ips:+$watch_ips }$ip" ;; esac
 			oc_st="$(oc_console_route_state "$ip")"
+			if [ "${PS5BLOCK_SKIP_PROBE:-0}" = "1" ]; then
+				jb_st="unknown"
+			else
+				p_line="$(printf '%s\n' "$probe_rows" | awk -F'|' -v t="$ip" '$1 == t { print; exit }')"
+				if [ -n "$p_line" ]; then
+					reach="$(printf '%s\n' "$p_line" | cut -d'|' -f2)"
+					pm_open="$(printf '%s\n' "$p_line" | cut -d'|' -f3)"
+					elf_open="$(printf '%s\n' "$p_line" | cut -d'|' -f4)"
+					ft_open="$(printf '%s\n' "$p_line" | cut -d'|' -f5)"
+					jb_st="$(printf '%s\n' "$p_line" | cut -d'|' -f6)"
+					live_on="$reach"
+				else
+					reach=0
+					live_on=0
+					jb_st="offline"
+				fi
+			fi
+		else
+			reach=0
+			live_on=0
+			jb_st="offline"
 		fi
 		if [ "$mode" = "mac" ] && [ "$is_act" = "1" ] && [ "$sh" = "1" ] && [ "$ip" != "-" ] && [ "$am" != "-" ]; then
 			case " $rep_warns " in *" $ip:$am "*) ;; *) rep_warns="${rep_warns:+$rep_warns }$ip:$am" ;; esac
@@ -2189,7 +2440,13 @@ status_json() {
 		json_add_string hostname "$h"
 		json_add_string name "$nm"
 		json_add_string detected_by "${how:-manual}"
-		json_add_boolean online "$on"
+		json_add_boolean online "$live_on"
+		json_add_boolean arp_online "$on"
+		json_add_boolean reachable "$reach"
+		json_add_boolean pldmgr_open "$pm_open"
+		json_add_boolean elfldr_open "$elf_open"
+		json_add_boolean ftp_open "$ft_open"
+		json_add_string jb_state "$jb_st"
 		json_add_boolean manual "$man"
 		json_add_boolean manual_enabled "$men"
 		json_add_boolean active "$is_act"
@@ -2604,12 +2861,21 @@ status_text() {
 	echo "== ps5block $VERSION =="
 	echo "Enabled:   $(echo "$st" | jsonfilter -e '@.enabled')   mode: $(echo "$st" | jsonfilter -e '@.mode')   rules loaded: $(echo "$st" | jsonfilter -e '@.applied')   persisted: $(echo "$st" | jsonfilter -e '@.persisted')"
 	echo "LAN:       $(lan_devices | tr '\n' ' ')"
-	echo "Consoles (mac ip hostname detected_by online repeater oc_route / blocked):"
+	echo "Consoles (mac ip hostname detected_by online jb_state ports repeater oc_route / blocked):"
+	local st_pm_p st_el_p st_ft_p
+	st_pm_p="$(echo "$st" | jsonfilter -e '@.pldmgr_port')"
+	st_el_p="$(echo "$st" | jsonfilter -e '@.payload_port')"
+	st_ft_p="$(echo "$st" | jsonfilter -e '@.ftp_port')"
 	echo "$st" | jsonfilter -e '@.consoles[*]' | while read -r c; do
-		printf '  %-17s  %-15s  %-16s  %-8s  online=%-5s  repeater=%-5s  oc=%-8s  blocked=%s\n' \
+		local c_ports=""
+		[ "$(echo "$c" | jsonfilter -e '@.pldmgr_open')" = "true" ] && c_ports="${c_ports:+$c_ports,}${st_pm_p:-8084}"
+		[ "$(echo "$c" | jsonfilter -e '@.elfldr_open')" = "true" ] && c_ports="${c_ports:+$c_ports,}${st_el_p:-9021}"
+		[ "$(echo "$c" | jsonfilter -e '@.ftp_open')" = "true" ] && c_ports="${c_ports:+$c_ports,}${st_ft_p:-2121}"
+		printf '  %-17s  %-15s  %-16s  %-8s  online=%-5s  jb=%-14s  ports=%-14s  repeater=%-5s  oc=%-8s  blocked=%s\n' \
 			"$(echo "$c" | jsonfilter -e '@.mac')" "$(echo "$c" | jsonfilter -e '@.ip')" \
 			"$(echo "$c" | jsonfilter -e '@.hostname')" "$(echo "$c" | jsonfilter -e '@.detected_by')" \
-			"$(echo "$c" | jsonfilter -e '@.online')" "$(echo "$c" | jsonfilter -e '@.via_repeater')" \
+			"$(echo "$c" | jsonfilter -e '@.online')" "$(echo "$c" | jsonfilter -e '@.jb_state')" \
+			"${c_ports:-none}" "$(echo "$c" | jsonfilter -e '@.via_repeater')" \
 			"$(echo "$c" | jsonfilter -e '@.openclash_status')" "$(echo "$c" | jsonfilter -e '@.active')"
 	done
 	for l in dns force_dns dns_strict dot doh l3; do
@@ -2656,6 +2922,7 @@ Usage: ps5block <command>
   payload <MAC|IP> <file>         send a homebrew payload to loader port
   payloads                        list uploaded payloads waiting to be sent (JSON)
   payload-check <MAC|IP>          check if the console's loader port is open (JSON)
+  probe [MAC|IP]                  probe live PS5 online & :8084/:9021/:2121 readiness (JSON)
   jb-payload-list                 list router autoload directory payloads (JSON)
   jb-payload-save <filename>      save uploaded payload into router autoload directory
   jb-payload-delete <filename>    delete a payload from router autoload directory
@@ -2689,6 +2956,7 @@ case "$cmd" in
 	payload)       with_lock do_payload "$1" "$2" ;;
 	payloads)      payloads_json ;;
 	payload-check) payload_check_json "$1" ;;
+	probe)         console_probe_json "$1" ;;
 	payload-dir)   payload_prepare && echo "$PAYLOAD_DIR" ;;
 	jb-payload-list)   jb_payload_list_json ;;
 	jb-payload-save)   with_lock jb_payload_save "$1" ;;

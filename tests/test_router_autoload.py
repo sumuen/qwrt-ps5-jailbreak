@@ -749,6 +749,393 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
             [],
         )
 
+    def test_makefile_disables_rstrip_after_package_mk(self) -> None:
+        mk_text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        inc_match = re.search(r"^include\s+\$\(INCLUDE_DIR\)/package\.mk\b", mk_text, re.M)
+        rstrip_match = re.search(r"^RSTRIP:=:\s*$", mk_text, re.M)
+        strip_match = re.search(r"^STRIP:=:\s*$", mk_text, re.M)
+        self.assertIsNotNone(inc_match, "Makefile missing include $(INCLUDE_DIR)/package.mk")
+        self.assertIsNotNone(rstrip_match, "Makefile must define RSTRIP:=: to preserve PS5 ELF payloads")
+        self.assertIsNotNone(strip_match, "Makefile must define STRIP:=: to preserve PS5 ELF payloads")
+        assert inc_match is not None and rstrip_match is not None and strip_match is not None
+        self.assertGreater(
+            rstrip_match.start(),
+            inc_match.end(),
+            "RSTRIP:=: must appear after include $(INCLUDE_DIR)/package.mk or OpenWrt buildroot overwrites it",
+        )
+        self.assertGreater(
+            strip_match.start(),
+            inc_match.end(),
+            "STRIP:=: must appear after include $(INCLUDE_DIR)/package.mk",
+        )
+
+    def test_console_live_probe_states_and_busybox_compat(self) -> None:
+        import shutil
+        import socket
+        import time
+
+        # Loopback target must always be rejected
+        loop_proc = self.run_cli("probe", "127.0.0.1")
+        self.assertEqual(loop_proc.returncode, 3)
+        self.assertEqual(json.loads(loop_proc.stdout)["status"], "no_ip")
+
+        # Discover a bindable non-loopback LAN IPv4
+        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe_sock.connect(("192.0.2.1", 80))
+            bind_ip = probe_sock.getsockname()[0]
+        finally:
+            probe_sock.close()
+        self.assertFalse(bind_ip.startswith("127."))
+
+        def free_port() -> int:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind((bind_ip, 0))
+            p = s.getsockname()[1]
+            s.close()
+            return p
+
+        # Start mock Payload Manager HTTP server (:8084)
+        class MockPmStatusHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/get_config" and self.headers.get("X-PLDMGR-Request") == "1":
+                    body = b'{"AUTOLOAD_ENABLED":true,"AUTOLOAD_LIST":""}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(403)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+        pm_server = HTTPServer((bind_ip, 0), MockPmStatusHandler)
+        pm_port = pm_server.server_address[1]
+        threading.Thread(target=pm_server.serve_forever, daemon=True).start()
+
+        # Start mock elfldr TCP server (closes on 0-byte EOF, matching john-tornblom/elfldr)
+        elf_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        elf_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        elf_sock.bind((bind_ip, 0))
+        elf_sock.listen(8)
+        elf_port = elf_sock.getsockname()[1]
+
+        def serve_elf() -> None:
+            while True:
+                try:
+                    conn, _ = elf_sock.accept()
+                    conn.settimeout(0.5)
+                    try:
+                        conn.recv(64)
+                    except OSError:
+                        pass
+                    conn.close()
+                except OSError:
+                    break
+
+        threading.Thread(target=serve_elf, daemon=True).start()
+
+        # Start mock ftpsrv TCP server (sends 220 banner, exits cleanly on QUIT)
+        ftp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ftp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ftp_sock.bind((bind_ip, 0))
+        ftp_sock.listen(8)
+        ftp_port = ftp_sock.getsockname()[1]
+
+        def serve_ftp() -> None:
+            while True:
+                try:
+                    conn, _ = ftp_sock.accept()
+                    conn.settimeout(0.5)
+                    try:
+                        conn.sendall(b"220 PS5 FTP Ready\r\n")
+                        conn.recv(64)
+                        conn.sendall(b"221 Goodbye\r\n")
+                    except OSError:
+                        pass
+                    conn.close()
+                except OSError:
+                    break
+
+        threading.Thread(target=serve_ftp, daemon=True).start()
+
+        closed_pm = free_port()
+        closed_elf = free_port()
+        closed_ftp = free_port()
+
+        try:
+            self.write_uci_kv({
+                "ps5block.main.payload_port": str(elf_port),
+            })
+
+            # 1. Full jailbroken (curl + OpenBSD nc, and nc-only HTTP fallback)
+            for force_nc in ("0", "1"):
+                full = self.run_cli(
+                    "probe",
+                    bind_ip,
+                    extra_env={
+                        "PS5BLOCK_PLDMGR_PORT": str(pm_port),
+                        "PS5BLOCK_FTP_PORT": str(ftp_port),
+                        "PS5BLOCK_FORCE_NC_HTTP": force_nc,
+                    },
+                )
+                self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+                parsed = json.loads(full.stdout)
+                self.assertGreater(parsed["probed_at"], 0)
+                self.assertEqual(len(parsed["consoles"]), 1)
+                c = parsed["consoles"][0]
+                self.assertEqual(c["ip"], bind_ip)
+                self.assertEqual(c["jb_state"], "jailbroken", f"force_nc={force_nc}: {c}")
+                self.assertTrue(c["online"])
+                self.assertTrue(c["reachable"])
+                self.assertTrue(c["pldmgr_open"])
+                self.assertTrue(c["elfldr_open"])
+                self.assertTrue(c["ftp_open"])
+
+            # 2. Partial jailbroken (elfldr open, pldmgr & ftp closed)
+            partial = self.run_cli(
+                "probe",
+                bind_ip,
+                extra_env={
+                    "PS5BLOCK_PLDMGR_PORT": str(closed_pm),
+                    "PS5BLOCK_FTP_PORT": str(closed_ftp),
+                },
+            )
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            c_part = json.loads(partial.stdout)["consoles"][0]
+            self.assertEqual(c_part["jb_state"], "jailbroken")
+            self.assertFalse(c_part["pldmgr_open"])
+            self.assertTrue(c_part["elfldr_open"])
+            self.assertFalse(c_part["ftp_open"])
+
+            # 3. Online but not jailbroken (ping succeeds, all 3 ports closed)
+            self.write_uci_kv({"ps5block.main.payload_port": str(closed_elf)})
+            not_jb = self.run_cli(
+                "probe",
+                bind_ip,
+                extra_env={
+                    "PS5BLOCK_PLDMGR_PORT": str(closed_pm),
+                    "PS5BLOCK_FTP_PORT": str(closed_ftp),
+                },
+            )
+            self.assertEqual(not_jb.returncode, 0, not_jb.stderr)
+            c_notjb = json.loads(not_jb.stdout)["consoles"][0]
+            self.assertEqual(c_notjb["jb_state"], "not_jailbroken")
+            self.assertTrue(c_notjb["online"])
+            self.assertTrue(c_notjb["reachable"])
+            self.assertFalse(c_notjb["pldmgr_open"])
+            self.assertFalse(c_notjb["elfldr_open"])
+            self.assertFalse(c_notjb["ftp_open"])
+
+            # 4. Offline blackhole IP must report offline with zero false positives and bounded latency
+            t0 = time.monotonic()
+            offline = self.run_cli(
+                "probe",
+                "198.51.100.1",
+                extra_env={
+                    "PS5BLOCK_PLDMGR_PORT": str(pm_port),
+                    "PS5BLOCK_FTP_PORT": str(ftp_port),
+                    "PS5BLOCK_PROBE_TIMEOUT": "1",
+                },
+            )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(offline.returncode, 0, offline.stderr)
+            self.assertLess(elapsed, 3.0, f"Offline probe took too long: {elapsed:.2f}s")
+            c_off = json.loads(offline.stdout)["consoles"][0]
+            self.assertEqual(c_off["jb_state"], "offline")
+            self.assertFalse(c_off["online"])
+            self.assertFalse(c_off["reachable"])
+            self.assertFalse(c_off["pldmgr_open"])
+            self.assertFalse(c_off["elfldr_open"])
+            self.assertFalse(c_off["ftp_open"])
+
+            # 5. Ping blocked but Payload Manager open -> still detected as jailbroken
+            ping_block_dir = self.base / "ping-blocked-bin"
+            ping_block_dir.mkdir()
+            fake_ping = ping_block_dir / "ping"
+            fake_ping.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            fake_ping.chmod(fake_ping.stat().st_mode | stat.S_IXUSR)
+            no_ping = self.run_cli(
+                "probe",
+                bind_ip,
+                extra_env={
+                    "PATH": f"{ping_block_dir}:{self.mock_bin}:{os.environ['PATH']}",
+                    "PS5BLOCK_PLDMGR_PORT": str(pm_port),
+                    "PS5BLOCK_FTP_PORT": str(closed_ftp),
+                },
+            )
+            self.assertEqual(no_ping.returncode, 0, no_ping.stderr)
+            c_noping = json.loads(no_ping.stdout)["consoles"][0]
+            self.assertEqual(c_noping["jb_state"], "jailbroken")
+            self.assertTrue(c_noping["reachable"])
+            self.assertTrue(c_noping["pldmgr_open"])
+
+            # 6. BusyBox nc (-w without -z) + BusyBox sh (OpenWrt/QWRT runtime parity)
+            busybox_bin = shutil.which("busybox")
+            if busybox_bin:
+                bb_dir = self.base / "busybox-nc-bin"
+                bb_dir.mkdir()
+                bb_nc = bb_dir / "nc"
+                bb_nc.write_text(f"#!/bin/sh\nexec {busybox_bin} nc \"$@\"\n", encoding="utf-8")
+                bb_nc.chmod(bb_nc.stat().st_mode | stat.S_IXUSR)
+                self.write_uci_kv({"ps5block.main.payload_port": str(elf_port)})
+                bb_env = os.environ.copy()
+                bb_env["PATH"] = f"{bb_dir}:{self.mock_bin}:{bb_env['PATH']}"
+                bb_env["PS5BLOCK_STATE_DIR"] = str(self.state_dir)
+                bb_env["PS5BLOCK_PLDMGR_PORT"] = str(pm_port)
+                bb_env["PS5BLOCK_FTP_PORT"] = str(ftp_port)
+                bb_env["PS5BLOCK_FORCE_NC_HTTP"] = "1"
+                bb_env["QUIET"] = "1"
+
+                bb_jb = subprocess.run(
+                    [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "probe", bind_ip],
+                    env=bb_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                c_bb_jb = json.loads(bb_jb.stdout)["consoles"][0]
+                self.assertEqual(c_bb_jb["jb_state"], "jailbroken", c_bb_jb)
+                self.assertTrue(c_bb_jb["pldmgr_open"])
+                self.assertTrue(c_bb_jb["elfldr_open"])
+                self.assertTrue(c_bb_jb["ftp_open"])
+
+                bb_off = subprocess.run(
+                    [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "probe", "198.51.100.1"],
+                    env=bb_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                c_bb_off = json.loads(bb_off.stdout)["consoles"][0]
+                self.assertEqual(c_bb_off["jb_state"], "offline", c_bb_off)
+                self.assertFalse(c_bb_off["pldmgr_open"])
+                self.assertFalse(c_bb_off["elfldr_open"])
+                self.assertFalse(c_bb_off["ftp_open"])
+
+            # 7. End-to-end status-json with minimal jshn.sh shim (verifies stale ARP vs live offline & live jailbroken)
+            jshn_shim = self.base / "jshn.sh"
+            jshn_shim.write_text(
+                "#!/bin/sh\n"
+                "JSHN_PY='import json, sys\n"
+                "ops = [line.split(\"\\t\", 2) for line in sys.stdin.read().splitlines() if line]\n"
+                "root = {}\n"
+                "stack = [root]\n"
+                "for op in ops:\n"
+                "    kind = op[0]\n"
+                "    if kind == \"obj\":\n"
+                "        k = op[1]; node = {}\n"
+                "        cur = stack[-1]\n"
+                "        if isinstance(cur, list): cur.append(node)\n"
+                "        else: cur[k] = node\n"
+                "        stack.append(node)\n"
+                "    elif kind == \"arr\":\n"
+                "        k = op[1]; node = []\n"
+                "        cur = stack[-1]\n"
+                "        if isinstance(cur, list): cur.append(node)\n"
+                "        else: cur[k] = node\n"
+                "        stack.append(node)\n"
+                "    elif kind == \"pop\":\n"
+                "        stack.pop()\n"
+                "    else:\n"
+                "        k, v = op[1], (op[2] if len(op) > 2 else \"\")\n"
+                "        if kind == \"int\": val = int(v) if v.lstrip(\"-\").isdigit() else 0\n"
+                "        elif kind == \"bool\": val = (v in (\"1\", \"true\"))\n"
+                "        else: val = v\n"
+                "        cur = stack[-1]\n"
+                "        if isinstance(cur, list): cur.append(val)\n"
+                "        else: cur[k] = val\n"
+                "print(json.dumps(root))'\n"
+                "json_init() { JSHN_LOG=\"$PS5BLOCK_STATE_DIR/.jshn.log\"; : > \"$JSHN_LOG\"; }\n"
+                "json_add_string() { printf 'str\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+                "json_add_int() { printf 'int\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+                "json_add_boolean() { printf 'bool\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+                "json_add_object() { printf 'obj\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+                "json_close_object() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+                "json_add_array() { printf 'arr\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+                "json_close_array() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+                "json_dump() { python3 -c \"$JSHN_PY\" < \"$JSHN_LOG\"; }\n",
+                encoding="utf-8",
+            )
+            fake_arp = self.base / "arp"
+            fake_arp.write_text(
+                "IP address       HW type     Flags       HW address            Mask     Device\n"
+                f"{bind_ip:<16s} 0x1         0x2         b4:1f:4d:11:22:33     *        br-lan\n"
+                "198.51.100.1     0x1         0x2         54:e6:fd:44:55:66     *        br-lan\n",
+                encoding="utf-8",
+            )
+            fake_leases = self.base / "dhcp.leases"
+            fake_leases.write_text(
+                f"1700000000 b4:1f:4d:11:22:33 {bind_ip} PS5-Live *\n"
+                "1700000000 54:e6:fd:44:55:66 198.51.100.1 PS5-Off *\n",
+                encoding="utf-8",
+            )
+            self.write_uci_kv({
+                "ps5block.main.enabled": "1",
+                "ps5block.main.mode": "ip",
+                "ps5block.main.autodetect": "1",
+                "ps5block.main.payload_port": str(elf_port),
+                "ps5block.@console[0]": "console",
+                "ps5block.@console[0].mac": "b4:1f:4d:11:22:33",
+                "ps5block.@console[0].ip": bind_ip,
+                "ps5block.@console[0].enabled": "1",
+                "ps5block.@console[0].name": "PS5-Live",
+                "ps5block.@console[1]": "console",
+                "ps5block.@console[1].mac": "54:e6:fd:44:55:66",
+                "ps5block.@console[1].ip": "198.51.100.1",
+                "ps5block.@console[1].enabled": "1",
+                "ps5block.@console[1].name": "PS5-Off",
+            })
+            st_env = {
+                "PS5BLOCK_JSHN": str(jshn_shim),
+                "PS5BLOCK_ARP": str(fake_arp),
+                "PS5BLOCK_LEASES": str(fake_leases),
+                "PS5BLOCK_CONNTRACK": str(self.base / "no-conntrack"),
+                "PS5BLOCK_PLDMGR_PORT": str(pm_port),
+                "PS5BLOCK_FTP_PORT": str(ftp_port),
+                "PS5BLOCK_PROBE_TIMEOUT": "1",
+            }
+            st_proc = self.run_cli("status-json", extra_env=st_env)
+            self.assertEqual(st_proc.returncode, 0, st_proc.stderr)
+            st_json = json.loads(st_proc.stdout)
+            self.assertGreater(st_json["probed_at"], 0)
+            self.assertEqual(st_json["pldmgr_port"], pm_port)
+            self.assertEqual(st_json["ftp_port"], ftp_port)
+            by_ip = {c["ip"]: c for c in st_json["consoles"]}
+            self.assertIn(bind_ip, by_ip)
+            self.assertIn("198.51.100.1", by_ip)
+            self.assertEqual(by_ip[bind_ip]["jb_state"], "jailbroken")
+            self.assertTrue(by_ip[bind_ip]["online"])
+            self.assertTrue(by_ip[bind_ip]["pldmgr_open"])
+            self.assertTrue(by_ip[bind_ip]["elfldr_open"])
+            self.assertTrue(by_ip[bind_ip]["ftp_open"])
+            # Stale ARP 0x2 must NOT fool live monitoring into showing offline console as online
+            self.assertTrue(by_ip["198.51.100.1"]["arp_online"])
+            self.assertFalse(by_ip["198.51.100.1"]["online"])
+            self.assertFalse(by_ip["198.51.100.1"]["reachable"])
+            self.assertEqual(by_ip["198.51.100.1"]["jb_state"], "offline")
+
+            # Verify PS5BLOCK_SKIP_PROBE=1 falls back to unknown + ARP online immediately
+            st_skip = self.run_cli("status-json", extra_env={**st_env, "PS5BLOCK_SKIP_PROBE": "1"})
+            self.assertEqual(st_skip.returncode, 0, st_skip.stderr)
+            skip_json = json.loads(st_skip.stdout)
+            self.assertEqual(skip_json["probed_at"], 0)
+            skip_by_ip = {c["ip"]: c for c in skip_json["consoles"]}
+            self.assertEqual(skip_by_ip["198.51.100.1"]["jb_state"], "unknown")
+            self.assertTrue(skip_by_ip["198.51.100.1"]["online"])
+        finally:
+            pm_server.shutdown()
+            pm_server.server_close()
+            elf_sock.close()
+            ftp_sock.close()
+
 
 class TestFrontendAndUiContracts(unittest.TestCase):
     def test_zero_css_gradients(self) -> None:
@@ -782,6 +1169,22 @@ class TestFrontendAndUiContracts(unittest.TestCase):
             self.assertIn("/inject.html#auto", src, f"{label} must navigate to /inject.html#auto")
         self.assertIn("autoload.elf", elnino_src)
         self.assertIn("pldmgr.elf", relapse_src)
+
+    def test_luci_live_status_monitoring_hooks(self) -> None:
+        luci_src = LUCI_MAIN_JS.read_text(encoding="utf-8")
+        for token in (
+            "jb_state",
+            "pldmgr_open",
+            "elfldr_open",
+            "ftp_open",
+            "probed_at",
+            "arp_online",
+            "Jailbroken · Ready",
+            "Online · Not jailbroken",
+            "Open Payload Manager",
+            "Refresh Status",
+        ):
+            self.assertIn(token, luci_src, f"LuCI main.js missing live status token {token!r}")
 
 
 if __name__ == "__main__":

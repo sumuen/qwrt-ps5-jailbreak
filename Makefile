@@ -20,6 +20,11 @@ PKG_URL:=https://github.com/sumuen/qwrt-ps5-jailbreak
 
 include $(INCLUDE_DIR)/package.mk
 
+# Preserve bundled PS5 FreeBSD ELF payloads byte-for-byte during OpenWrt SDK/buildroot packaging.
+# Without RSTRIP:=:, OpenWrt's scripts/rstrip.sh strips ELF sections and alters SHA-256 digests.
+RSTRIP:=:
+STRIP:=:
+
 define Package/luci-app-ps5block
   SECTION:=luci
   CATEGORY:=LuCI

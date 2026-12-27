@@ -668,6 +668,26 @@ NEW_ZH = {
     "Auto-install FTP server (ftpsrv v0.23 :2121)": "越狱后自动安装 FTP 服务（ftpsrv v0.23 :2121）",
     "Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ftpsrv v0.23 into autoload if missing.":
         "可选开关（默认关闭）。越狱后自动检测 PS5 的 Payload Manager（:8084），若缺失 FTP 服务则自动安装内置 ftpsrv v0.23 并加入自动加载。",
+
+    # Live console status monitoring strings
+    "Jailbroken · Ready": "已越狱就绪",
+    "Online · Not jailbroken": "已开机 · 未越狱",
+    "Unchecked": "未检测",
+    "PS5 status": "主机状态",
+    "%d jailbroken · %d waiting": "%d 台已越狱 · %d 台待越狱",
+    "%d jailbroken": "%d 台已越狱",
+    "%d online (not jailbroken)": "%d 台已开机（未越狱）",
+    "Checked %s": "最近检测 %s",
+    "Refresh Status": "立即检测",
+    "Payload Manager HTTP API": "Payload Manager 网页管理端口",
+    "ELF Payload Loader TCP port": "ELF 载荷接收器端口",
+    "PS5 FTP server": "PS5 FTP 文件服务端口",
+    "Ports :%d / :%d closed — open User's Guide on PS5 to jailbreak":
+        ":%d / :%d 未开启，请在 PS5 打开用户指南执行越狱",
+    "No ping reply (ARP cached)": "未响应 Ping（仅残留 ARP 缓存）",
+    "Open Payload Manager": "打开 Payload Manager",
+    "Jailbroken": "已越狱",
+    "Not jailbroken": "未越狱",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

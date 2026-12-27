@@ -57,6 +57,14 @@ var PAGE_CSS = [
 	'.ps5jb-console-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }',
 	'.ps5jb-console-name { font-size: 1.05em; font-weight: 700; }',
 	'.ps5jb-console-meta { font-size: .88em; opacity: .82; display: flex; flex-wrap: wrap; gap: 6px 12px; }',
+	'.ps5jb-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }',
+	'.ps5jb-section-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }',
+	'.ps5jb-probe-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px dashed rgba(128,128,128,.24); font-size: .88em; }',
+	'.ps5jb-probe-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: .88em; }',
+	'.ps5jb-port-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 4px; font-size: .86em; font-family: monospace; border: 1px solid rgba(128,128,128,.32); background: rgba(128,128,128,.1); }',
+	'.ps5jb-port-chip.is-open { border-color: rgba(46,125,50,.6); background: rgba(46,125,50,.16); font-weight: 600; }',
+	'.ps5jb-port-chip.is-closed { opacity: .62; }',
+	'.ps5jb-port-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }',
 	'.ps5jb-console-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }',
 	'.ps5jb-steps { margin: 8px 0 0 1.2em; padding: 0; line-height: 1.65; }',
 	'.ps5jb-steps li { margin-bottom: 4px; }',
@@ -88,6 +96,39 @@ function pill(kind, label, value) {
 function fmtTime(ts) {
 	if (!ts) return _('never');
 	return new Date(ts * 1000).toLocaleString();
+}
+
+function fmtClock(ts) {
+	if (!ts) return '';
+	return new Date(ts * 1000).toLocaleTimeString();
+}
+
+function consoleJbState(c) {
+	if (!c) return 'offline';
+	if (c.jb_state && [ 'jailbroken', 'not_jailbroken', 'offline', 'unknown' ].indexOf(c.jb_state) !== -1)
+		return c.jb_state;
+	if (c.pldmgr_open || c.elfldr_open || c.ftp_open)
+		return 'jailbroken';
+	return c.online ? 'not_jailbroken' : 'offline';
+}
+
+function jbStateBadge(state) {
+	if (state === 'jailbroken') return badge('ok', _('Jailbroken · Ready'));
+	if (state === 'not_jailbroken') return badge('warn', _('Online · Not jailbroken'));
+	if (state === 'unknown') return badge('off', _('Unchecked'));
+	return badge('off', _('Offline'));
+}
+
+function portChip(label, open, title) {
+	var attrs = { 'class': 'ps5jb-port-chip ' + (open ? 'is-open' : 'is-closed') };
+	if (title) attrs.title = title;
+	return E('span', attrs, [
+		E('span', {
+			'class': 'ps5jb-port-dot',
+			'style': 'background:' + (open ? STATE_COLORS.ok : STATE_COLORS.off)
+		}),
+		label
+	]);
 }
 
 function fmtBytes(b) {
@@ -553,6 +594,25 @@ return view.extend({
 			pill(blkPillKind, _('Update protection'), blkPillText),
 			pill('info', _('Firmware entry'), jbModeLabel(jb.mode))
 		];
+		if (consoles.length) {
+			var readyCount = 0, waitingCount = 0, unknownCount = 0;
+			consoles.forEach(function(c) {
+				var js = consoleJbState(c);
+				if (js === 'jailbroken') readyCount++;
+				else if (js === 'not_jailbroken') waitingCount++;
+				else if (js === 'unknown') unknownCount++;
+			});
+			if (readyCount > 0 && waitingCount > 0)
+				pills.push(pill('ok', _('PS5 status'), _('%d jailbroken · %d waiting').format(readyCount, waitingCount)));
+			else if (readyCount > 0)
+				pills.push(pill('ok', _('PS5 status'), _('%d jailbroken').format(readyCount)));
+			else if (waitingCount > 0)
+				pills.push(pill('warn', _('PS5 status'), _('%d online (not jailbroken)').format(waitingCount)));
+			else if (unknownCount === consoles.length)
+				pills.push(pill('off', _('PS5 status'), _('Unchecked')));
+			else
+				pills.push(pill('off', _('PS5 status'), _('Offline')));
+		}
 		if (jb.payload_mode === 'router_dir') {
 			var plCount = jb.payload_count || 0;
 			pills.push(pill(plCount > 0 ? 'ok' : 'warn', _('Autoload'), _('%d payload(s)').format(plCount)));
@@ -655,6 +715,8 @@ return view.extend({
 		var consoles = st.consoles || [], global = st.mode === 'global', ipMode = st.mode === 'ip';
 		var showRepeater = uci.get('ps5block', 'main', 'show_repeater_opts') === '1';
 		var payloadPort = st.payload_port || 9021;
+		var pldmgrPort = st.pldmgr_port || 8084;
+		var ftpPort = st.ftp_port || 2121;
 		var out = [];
 
 		/* ---- My PS5 Consoles (responsive cards) ---- */
@@ -667,6 +729,7 @@ return view.extend({
 			consoles.forEach(function(c) {
 				var macVal = (c.mac && c.mac !== '-') ? c.mac : '';
 				var ipVal = (c.ip && c.ip !== '-') ? c.ip : '';
+				var jbState = consoleJbState(c);
 
 				var stateBadge;
 				if (!st.enabled) stateBadge = badge('off', _('Service off'));
@@ -676,13 +739,25 @@ return view.extend({
 				else stateBadge = badge('warn', _('Not managed'));
 
 				var metaItems = [
-					E('span', {}, [ _('IP: '), E('strong', {}, ipVal || '—') ]),
-					c.online ? badge('ok', _('Online')) : badge('off', _('Offline'))
+					E('span', {}, [ _('IP: '), E('strong', {}, ipVal || '—') ])
 				];
 				if (macVal)
 					metaItems.push(E('span', {}, [ 'MAC: ', E('code', {}, macVal.toUpperCase()) ]));
 				if (showRepeater && c.via_repeater)
 					metaItems.push(badge('info', _('Via repeater')));
+
+				var probeItems = [ jbStateBadge(jbState) ];
+				if (jbState === 'jailbroken') {
+					probeItems.push(portChip('pldmgr :' + pldmgrPort, !!c.pldmgr_open, _('Payload Manager HTTP API')));
+					probeItems.push(portChip('elfldr :' + payloadPort, !!c.elfldr_open, _('ELF Payload Loader TCP port')));
+					if (c.ftp_open)
+						probeItems.push(portChip('FTP :' + ftpPort, true, _('PS5 FTP server')));
+				} else if (jbState === 'not_jailbroken') {
+					probeItems.push(E('span', { 'class': 'ps5jb-meta' },
+						_('Ports :%d / :%d closed — open User\'s Guide on PS5 to jailbreak').format(pldmgrPort, payloadPort)));
+				} else if (jbState === 'offline' && c.arp_online) {
+					probeItems.push(E('span', { 'class': 'ps5jb-meta' }, _('No ping reply (ARP cached)')));
+				}
 
 				var btns = [];
 				if (!global) {
@@ -704,6 +779,14 @@ return view.extend({
 						}, _('Remove')));
 					}
 				}
+				if (ipVal && c.pldmgr_open) {
+					btns.push(E('a', {
+						'class': 'cbi-button cbi-button-apply',
+						'href': 'http://' + ipVal + ':' + pldmgrPort + '/',
+						'target': '_blank',
+						'rel': 'noopener'
+					}, _('Open Payload Manager')));
+				}
 				if (ipVal) {
 					btns.push(E('button', {
 						'class': 'cbi-button cbi-button-action',
@@ -717,13 +800,24 @@ return view.extend({
 						stateBadge
 					]),
 					E('div', { 'class': 'ps5jb-console-meta' }, metaItems),
+					E('div', { 'class': 'ps5jb-probe-row' }, probeItems),
 					E('div', { 'class': 'ps5jb-console-btns' }, btns)
 				]));
 			});
 		}
 
+		var titleNodes = [ E('h3', { 'style': 'margin:0' }, _('My PS5 Consoles')) ];
+		if (st.probed_at)
+			titleNodes.push(E('span', { 'class': 'ps5jb-meta' }, _('Checked %s').format(fmtClock(st.probed_at))));
+
 		out.push(
-			E('h3', { 'style': 'margin-top:4px' }, _('My PS5 Consoles')),
+			E('div', { 'class': 'ps5jb-section-head' }, [
+				E('div', { 'class': 'ps5jb-section-title' }, titleNodes),
+				E('button', {
+					'class': 'cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(self, function() { return self.updateStatus(true); })
+				}, _('Refresh Status'))
+			]),
 			E('div', { 'class': 'ps5jb-grid' }, cards)
 		);
 
@@ -790,9 +884,38 @@ return view.extend({
 
 		var consoles = (st.consoles || []).filter(function(c) { return c.ip && c.ip !== '-'; });
 		var port = st.payload_port || 9021;
+		var pldmgrPort = st.pldmgr_port || 8084;
+		var ftpPort = st.ftp_port || 2121;
 
 		if (!this.payloadTarget && consoles.length)
 			this.payloadTarget = consoles[0].ip;
+
+		function buildTargetProbeNodes(targetIp) {
+			if (!targetIp || targetIp === '__custom__') return [];
+			var found = null;
+			for (var i = 0; i < consoles.length; i++) {
+				if (consoles[i].ip === targetIp) { found = consoles[i]; break; }
+			}
+			if (!found) return [];
+			var js = consoleJbState(found);
+			var nodes = [
+				jbStateBadge(js),
+				portChip('pldmgr :' + pldmgrPort, !!found.pldmgr_open, _('Payload Manager HTTP API')),
+				portChip('elfldr :' + port, !!found.elfldr_open, _('ELF Payload Loader TCP port'))
+			];
+			if (found.ftp_open)
+				nodes.push(portChip('FTP :' + ftpPort, true, _('PS5 FTP server')));
+			if (found.pldmgr_open) {
+				nodes.push(E('a', {
+					'class': 'cbi-button cbi-button-action',
+					'style': 'padding:2px 8px;font-size:.86em',
+					'href': 'http://' + found.ip + ':' + pldmgrPort + '/',
+					'target': '_blank',
+					'rel': 'noopener'
+				}, _('Open Payload Manager')));
+			}
+			return nodes;
+		}
 
 		var selectEl = E('select', {
 			'class': 'cbi-input-select',
@@ -800,12 +923,21 @@ return view.extend({
 				self.payloadTarget = ev.target.value;
 				var ipInput = document.getElementById('ps5jb-custom-ip');
 				if (ipInput) ipInput.style.display = (self.payloadTarget === '__custom__') ? '' : 'none';
+				var probeWrap = document.getElementById('ps5jb-target-probe');
+				if (probeWrap) {
+					var nodes = buildTargetProbeNodes(self.payloadTarget);
+					dom.content(probeWrap, nodes);
+					probeWrap.style.display = nodes.length ? '' : 'none';
+				}
 			}
 		});
 
 		consoles.forEach(function(c) {
+			var js = consoleJbState(c);
+			var suffix = js === 'jailbroken' ? (' · ' + _('Jailbroken'))
+				: (js === 'not_jailbroken' ? (' · ' + _('Not jailbroken')) : (' · ' + _('Offline')));
 			var opt = E('option', { 'value': c.ip }, '%s (%s%s)'.format(
-				consoleLabel(c), c.ip, c.online ? '' : ' · ' + _('Offline')
+				consoleLabel(c), c.ip, suffix
 			));
 			if (self.payloadTarget === c.ip) opt.selected = true;
 			selectEl.appendChild(opt);
@@ -940,6 +1072,14 @@ return view.extend({
 					customInput,
 					E('span', { 'class': 'ps5jb-meta' }, _('Port: %d').format(port))
 				]),
+				(function() {
+					var initialProbe = buildTargetProbeNodes(self.payloadTarget);
+					return E('div', {
+						'id': 'ps5jb-target-probe',
+						'class': 'ps5jb-probe-inline',
+						'style': initialProbe.length ? '' : 'display:none'
+					}, initialProbe);
+				})(),
 				E('div', { 'class': 'ps5jb-actions' }, [
 					E('button', {
 						'class': 'cbi-button cbi-button-apply',
