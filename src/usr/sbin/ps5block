@@ -9,7 +9,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.2.1"
+VERSION="2.2.2"
 TABLE="ps5block"
 SHARE="/usr/share/ps5block"
 OUI_FILE="$SHARE/oui.txt"
@@ -423,6 +423,26 @@ jb_payload_delay_ms() {
 	echo "$ms"
 }
 
+jb_auto_zh_hans() { [ "$(cfg jb_auto_zh_hans 0)" = "1" ] && echo 1 || echo 0; }
+
+jb_zh_elf_path() {
+	local r
+	if [ -n "${PS5BLOCK_ZH_ELF:-}" ] && [ -r "$PS5BLOCK_ZH_ELF" ]; then
+		echo "$PS5BLOCK_ZH_ELF"
+		return 0
+	fi
+	r="$(jb_root)"
+	if [ -r "$r/extras/syslang-zh-Hans-v0.3b.elf" ]; then
+		echo "$r/extras/syslang-zh-Hans-v0.3b.elf"
+		return 0
+	fi
+	if [ -r "$JB_DEFAULT_ROOT/extras/syslang-zh-Hans-v0.3b.elf" ]; then
+		echo "$JB_DEFAULT_ROOT/extras/syslang-zh-Hans-v0.3b.elf"
+		return 0
+	fi
+	return 1
+}
+
 jb_payload_valid_name() {
 	case "$1" in
 		""|.*|*/*|*\\*|*..*|*" "*) return 1 ;;
@@ -606,6 +626,8 @@ jb_host_sync() {
 	pmode="$(jb_payload_mode)"
 	pdir="$(jb_payload_dir)"
 	pdelay="$(jb_payload_delay_ms)"
+	local auto_zh
+	auto_zh="$(jb_auto_zh_hans)"
 
 	if [ ! -r "$root/index.html" ]; then
 		log "WARN: jb-host root not ready: $root/index.html"
@@ -634,6 +656,7 @@ JB_PAYLOAD_MODE='$pmode'
 JB_PAYLOAD_DIR='$pdir'
 JB_PAYLOAD_DELAY_MS='$pdelay'
 JB_SERVED_DIR='$JB_SERVED_DIR'
+JB_AUTO_ZH_HANS='$auto_zh'
 EOF
 	mv "$JB_ENV_FILE.tmp" "$JB_ENV_FILE"
 
@@ -1585,6 +1608,259 @@ jb_payload_send() { # <mac|ip> <filename in jb_payload_dir> (keeps file in route
 	return $rc
 }
 
+# ---------------------------------------------- Payload Manager (:8084) API --
+pldmgr_json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+pldmgr_port() {
+	local p="${PS5BLOCK_PLDMGR_PORT:-8084}"
+	case "$p" in ''|*[!0-9]*) p=8084 ;; esac
+	{ [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; } || p=8084
+	echo "$p"
+}
+
+pldmgr_http_parse_nc() { # stdin: raw HTTP response -> stdout: body; rc=0 iff HTTP 2xx
+	local raw_tmp="$1" status_line code
+	cat > "$raw_tmp"
+	status_line="$(head -n 1 "$raw_tmp" | tr -d '\r')"
+	code="$(printf '%s\n' "$status_line" | awk '{print $2}')"
+	case "$code" in
+		2[0-9][0-9]) ;;
+		*) return 1 ;;
+	esac
+	awk 'BEGIN { body=0 } !body { if ($0 == "" || $0 == "\r") { body=1; next } } body { print }' "$raw_tmp"
+	return 0
+}
+
+pldmgr_http_get() { # $1=ip $2=port $3=path
+	local ip="$1" port="$2" path="$3" tmp rc
+	if [ "${PS5BLOCK_FORCE_NC_HTTP:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+		curl -fsS --max-time 8 -H 'X-PLDMGR-Request: 1' "http://${ip}:${port}${path}" 2>/dev/null
+		return $?
+	fi
+	command -v nc >/dev/null 2>&1 || return 1
+	tmp="$STATE_DIR/.pm_http.$$"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	printf 'GET %s HTTP/1.1\r\nHost: %s:%s\r\nX-PLDMGR-Request: 1\r\nConnection: close\r\n\r\n' "$path" "$ip" "$port" \
+		| nc_to 8 "$ip" "$port" 2>/dev/null \
+		| pldmgr_http_parse_nc "$tmp"
+	rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+pldmgr_http_post_json() { # $1=ip $2=port $3=path $4=json_body
+	local ip="$1" port="$2" path="$3" body="$4" len tmp rc
+	if [ "${PS5BLOCK_FORCE_NC_HTTP:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+		curl -fsS --max-time 10 -X POST -H 'X-PLDMGR-Request: 1' -H 'Content-Type: application/json' \
+			--data-raw "$body" "http://${ip}:${port}${path}" 2>/dev/null
+		return $?
+	fi
+	command -v nc >/dev/null 2>&1 || return 1
+	len="$(printf '%s' "$body" | wc -c | tr -d '[:space:]')"
+	tmp="$STATE_DIR/.pm_http.$$"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	{
+		printf 'POST %s HTTP/1.1\r\nHost: %s:%s\r\nX-PLDMGR-Request: 1\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+			"$path" "$ip" "$port" "$len" "$body"
+	} | nc_to 10 "$ip" "$port" 2>/dev/null | pldmgr_http_parse_nc "$tmp"
+	rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+pldmgr_http_post_file() { # $1=ip $2=port $3=path $4=file
+	local ip="$1" port="$2" path="$3" file="$4" sz tmp rc
+	if [ "${PS5BLOCK_FORCE_NC_HTTP:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+		curl -fsS --max-time 20 -X POST -H 'X-PLDMGR-Request: 1' -H 'Content-Type: application/octet-stream' \
+			--data-binary "@${file}" "http://${ip}:${port}${path}" 2>/dev/null
+		return $?
+	fi
+	command -v nc >/dev/null 2>&1 || return 1
+	sz="$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
+	tmp="$STATE_DIR/.pm_http.$$"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	{
+		printf 'POST %s HTTP/1.1\r\nHost: %s:%s\r\nX-PLDMGR-Request: 1\r\nContent-Type: application/octet-stream\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' \
+			"$path" "$ip" "$port" "$sz"
+		cat "$file"
+	} | nc_to 20 "$ip" "$port" 2>/dev/null | pldmgr_http_parse_nc "$tmp"
+	rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+pldmgr_http_post_empty() { # $1=ip $2=port $3=path
+	local ip="$1" port="$2" path="$3" tmp rc
+	if [ "${PS5BLOCK_FORCE_NC_HTTP:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+		curl -fsS --max-time 10 -X POST -H 'X-PLDMGR-Request: 1' "http://${ip}:${port}${path}" 2>/dev/null
+		return $?
+	fi
+	command -v nc >/dev/null 2>&1 || return 1
+	tmp="$STATE_DIR/.pm_http.$$"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	printf 'POST %s HTTP/1.1\r\nHost: %s:%s\r\nX-PLDMGR-Request: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$path" "$ip" "$port" \
+		| nc_to 10 "$ip" "$port" 2>/dev/null \
+		| pldmgr_http_parse_nc "$tmp"
+	rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+pldmgr_extract_syslang_entry() { # stdin: /list_payloads JSON -> prints "<slot>\t<path>" if found
+	awk '
+	/"slot"[[:space:]]*:/ {
+		s = $0
+		sub(/.*"slot"[[:space:]]*:[[:space:]]*"/, "", s)
+		sub(/".*/, "", s)
+		cur_slot = s
+	}
+	/"path"[[:space:]]*:/ {
+		p = $0
+		sub(/.*"path"[[:space:]]*:[[:space:]]*"/, "", p)
+		sub(/".*/, "", p)
+		if (tolower(cur_slot) ~ /syslang/ || tolower(p) ~ /syslang/) {
+			printf "%s\t%s\n", (cur_slot != "" ? cur_slot : "local/syslang-zh-hans"), p
+			exit
+		}
+	}'
+}
+
+pldmgr_extract_config_field() { # $1=key stdin: /get_config JSON
+	awk -v k="$1" '
+	{
+		txt = txt $0
+	}
+	END {
+		pat = "\"" k "\"[[:space:]]*:[[:space:]]*"
+		if (!match(txt, pat)) exit 0
+		rest = substr(txt, RSTART + RLENGTH)
+		if (substr(rest, 1, 1) == "\"") {
+			rest = substr(rest, 2)
+			sub(/".*/, "", rest)
+			print rest
+		} else {
+			sub(/[,}].*/, "", rest)
+			gsub(/[[:space:]]/, "", rest)
+			print rest
+		}
+	}'
+}
+
+pldmgr_emit_zh_json() { # rc status ip port slot installed autoload_added launched error
+	local rc="$1" st="$2" ip="$3" port="$4" slot="$5" inst="$6" al="$7" lnch="$8" err="$9"
+	printf '{"result":%s,"status":"%s","ip":"%s","port":%s,"slot":"%s","installed":%s,"autoload_added":%s,"launched":%s,"error":"%s"}\n' \
+		"$rc" "$(pldmgr_json_esc "$st")" "$(pldmgr_json_esc "$ip")" "$port" "$(pldmgr_json_esc "$slot")" \
+		"$([ "$inst" = "1" ] && echo true || echo false)" \
+		"$([ "$al" = "1" ] && echo true || echo false)" \
+		"$([ "$lnch" = "1" ] && echo true || echo false)" \
+		"$(pldmgr_json_esc "$err")"
+}
+
+pldmgr_ensure_zh() { # <mac|ip> [auto|apply] [wait_sec]
+	local target="$1" mode="${2:-apply}" wait_sec="${3:-0}"
+	local ip port elf_file list_json hit slot elf_path cfg_json al_en al_list new_list
+	local installed=0 autoload_added=0 launched=0 waited=0 has_token=0 status="already_ready"
+
+	case "$mode" in auto|apply) ;; *) mode="apply" ;; esac
+	case "$wait_sec" in ''|*[!0-9]*) wait_sec=0 ;; esac
+	[ "$wait_sec" -gt 45 ] && wait_sec=45
+	port="$(pldmgr_port)"
+
+	if [ -z "$target" ]; then
+		pldmgr_emit_zh_json 2 "no_ip" "" "$port" "" 0 0 0 "missing target"
+		return 2
+	fi
+	ip="$(payload_ip "$target" 2>/dev/null)"
+	if [ -z "$ip" ]; then
+		pldmgr_emit_zh_json 3 "no_ip" "" "$port" "" 0 0 0 "no IP found for target"
+		return 3
+	fi
+	elf_file="$(jb_zh_elf_path 2>/dev/null)"
+	if [ -z "$elf_file" ] || [ ! -r "$elf_file" ]; then
+		pldmgr_emit_zh_json 2 "missing_asset" "$ip" "$port" "" 0 0 0 "bundled syslang-zh-Hans-v0.3b.elf not found"
+		return 2
+	fi
+
+	while [ "$waited" -lt "$wait_sec" ]; do
+		if port_open "$ip" "$port"; then break; fi
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	list_json="$(pldmgr_http_get "$ip" "$port" "/list_payloads")" || {
+		pldmgr_emit_zh_json 4 "offline" "$ip" "$port" "" 0 0 0 "Payload Manager ($ip:$port) is not reachable"
+		return 4
+	}
+
+	hit="$(printf '%s\n' "$list_json" | pldmgr_extract_syslang_entry)"
+	if [ -z "$hit" ]; then
+		if ! pldmgr_http_post_file "$ip" "$port" "/manage:upload?filename=syslang-zh-Hans-v0.3b.elf&mode=new" "$elf_file" >/dev/null; then
+			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "" 0 0 0 "failed to upload syslang-zh-Hans-v0.3b.elf to Payload Manager"
+			return 1
+		fi
+		installed=1
+		list_json="$(pldmgr_http_get "$ip" "$port" "/list_payloads")" || true
+		hit="$(printf '%s\n' "$list_json" | pldmgr_extract_syslang_entry)"
+		if [ -z "$hit" ]; then
+			hit="local/syslang-zh-hans	/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf"
+		fi
+		log "installed syslang-zh-Hans-v0.3b.elf into Payload Manager on $ip:$port"
+	fi
+
+	slot="$(printf '%s\n' "$hit" | cut -f1)"
+	elf_path="$(printf '%s\n' "$hit" | cut -f2)"
+	[ -n "$slot" ] || slot="local/syslang-zh-hans"
+	[ -n "$elf_path" ] || elf_path="/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf"
+
+	cfg_json="$(pldmgr_http_get "$ip" "$port" "/get_config")" || {
+		pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to read Payload Manager config"
+		return 1
+	}
+	al_en="$(printf '%s\n' "$cfg_json" | pldmgr_extract_config_field AUTOLOAD_ENABLED)"
+	al_list="$(printf '%s\n' "$cfg_json" | pldmgr_extract_config_field AUTOLOAD_LIST)"
+
+	if printf ',%s,\n' "$al_list" | grep -iqE ",[^,]*syslang[^,]*,"; then
+		has_token=1
+	fi
+
+	if [ "$has_token" != "1" ] || [ "$al_en" != "true" ]; then
+		if [ "$has_token" = "1" ]; then
+			new_list="$al_list"
+		elif [ -n "$al_list" ]; then
+			new_list="${al_list},${slot}"
+		else
+			new_list="$slot"
+		fi
+		if ! pldmgr_http_post_json "$ip" "$port" "/set_config" \
+			"{\"AUTOLOAD_ENABLED\":true,\"AUTOLOAD_LIST\":\"$(pldmgr_json_esc "$new_list")\"}" >/dev/null; then
+			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" 0 0 "failed to update Payload Manager autoload config"
+			return 1
+		fi
+		autoload_added=1
+		log "added $slot to Payload Manager autoload on $ip:$port"
+	fi
+
+	if [ "$mode" = "apply" ] || [ "$installed" = "1" ]; then
+		if pldmgr_http_post_empty "$ip" "$port" "/loadpayload:${elf_path}" >/dev/null; then
+			launched=1
+			log "launched $elf_path on $ip:$port"
+		elif [ "$mode" = "apply" ]; then
+			pldmgr_emit_zh_json 1 "failed" "$ip" "$port" "$slot" "$installed" "$autoload_added" 0 "installed/configured but failed to launch payload"
+			return 1
+		fi
+	fi
+
+	if [ "$installed" = "1" ]; then
+		status="installed"
+	elif [ "$autoload_added" = "1" ]; then
+		status="configured"
+	else
+		status="already_ready"
+	fi
+	pldmgr_emit_zh_json 0 "$status" "$ip" "$port" "$slot" "$installed" "$autoload_added" "$launched" ""
+	return 0
+}
+
 # --------------------------------------------------------- live activity --
 # Parse active conntrack entries for watched console IPv4s (top 20)
 # prints: proto|src|dst|dport|reply_src|redirected|blocked_ip|packets|bytes|ttl|state
@@ -1960,6 +2236,8 @@ EOF
 		json_close_array
 		json_add_string root "$jb_rt"
 		json_add_boolean root_ready "$jb_rt_ok"
+		json_add_boolean auto_zh_hans "$(jb_auto_zh_hans)"
+		jb_zh_elf_path >/dev/null 2>&1 && json_add_boolean zh_payload_ready 1 || json_add_boolean zh_payload_ready 0
 		json_add_string lan_ip "$jb_lip"
 		json_add_int http_port "$jb_hp"
 		json_add_int https_port "$jb_hsp"
@@ -2279,6 +2557,8 @@ Usage: ps5block <command>
   jb-payload-save <filename>      save uploaded payload into router autoload directory
   jb-payload-delete <filename>    delete a payload from router autoload directory
   jb-payload-send <MAC|IP> <file> send a payload from router autoload directory to PS5
+  pldmgr-ensure-zh <MAC|IP> [auto|apply] [wait_sec]
+                                  ensure ps5-syslang zh-Hans v0.3b is installed & in Payload Manager autoload
   stop                            remove runtime rules and fw4 persistence
   teardown                        remove everything (rules, dnsmasq entries, cron)
 EOF
@@ -2305,6 +2585,7 @@ case "$cmd" in
 	jb-payload-save)   with_lock jb_payload_save "$1" ;;
 	jb-payload-delete) with_lock jb_payload_delete "$1" ;;
 	jb-payload-send)   with_lock jb_payload_send "$1" "$2" ;;
+	pldmgr-ensure-zh)  pldmgr_ensure_zh "$1" "$2" "$3" ;;
 	status)        status_text ;;
 	status-json)   status_json ;;
 	detect)        detect_consoles | awk 'BEGIN { print "MAC               IP               HOSTNAME             BY       ONLINE  REPEATER" }

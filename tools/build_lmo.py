@@ -598,6 +598,25 @@ NEW_ZH = {
     "Cooldown between payloads (ms)": "载荷间冷却间隔（毫秒）",
     "Wait time after each payload finishes downloading before sending the next one (recommended 15000–25000 ms so kstuff finishes patching without freezing the PS5).":
         "每个载荷下载确认后的等待时间，再发送下一个（建议 15000–25000 毫秒，给 kstuff 留足打补丁时间防死机）。",
+    "Installed Simplified Chinese patch (ps5-syslang v0.3b) on %s, added it to autoload, and switched system language.":
+        "已在 %s 安装简体中文补丁（ps5-syslang v0.3b）、写入自动加载并已触发切换中文。",
+    "Simplified Chinese patch was already installed on %s; added it to Payload Manager autoload and launched it.":
+        "%s 已安装简体中文补丁，已自动补入 Payload Manager 自动加载并执行。",
+    "Simplified Chinese patch is already installed and enabled in autoload on %s; launched it again.":
+        "%s 的简体中文补丁已安装并在自动加载中，已重新触发执行。",
+    "Payload Manager (:8084) on %s is not reachable. Run jailbreak on the PS5 first.":
+        "%s 的 Payload Manager（:8084）未在线，请先在 PS5 上执行一次越狱。",
+    "Simplified Chinese helper failed: %s": "简体中文助手执行失败：%s",
+    "Simplified Chinese Helper (Japan Region-Locked PS5)": "日版锁区简体中文助手（ps5-syslang v0.3b）",
+    "Auto-detect on": "已开启自动检测",
+    "Manual only": "仅手动触发",
+    "Checks Payload Manager (:8084) on the target PS5 for ps5-syslang. If missing, automatically uploads bundled syslang-zh-Hans v0.3b (FW ≤ 14.42), adds it to AUTOLOAD_LIST, and switches the system UI to Simplified Chinese.":
+        "检测目标 PS5 的 Payload Manager（:8084）是否已装 ps5-syslang；若缺失，自动推送内置 syslang-zh-Hans v0.3b（支持至 14.42）、写入自动加载列表并切换系统语言为简体中文。",
+    "Detect, Install & Add to Autoload": "检测安装简中并加入自启",
+    "Enable Auto-Detect in Settings": "去设置开启自动检测",
+    "Auto-install Simplified Chinese (Japan region-locked PS5)": "自动检测并安装简体中文（日版锁区 PS5）",
+    "Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ps5-syslang zh-Hans v0.3b into autoload if missing.":
+        "可选开关（默认关闭）。越狱后自动检测 PS5 的 Payload Manager（:8084），若缺失中文补丁则自动安装内置 ps5-syslang v0.3b 并加入自动加载。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

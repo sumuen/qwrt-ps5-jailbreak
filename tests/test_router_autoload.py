@@ -13,7 +13,9 @@ import re
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +72,13 @@ class TestJbHttpPayloadApi(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmpdir.cleanup()
 
-    def write_jb_env(self, payload_mode: str = "router_dir", delay_ms: int = 20000, jb_mode: str = "auto") -> None:
+    def write_jb_env(
+        self,
+        payload_mode: str = "router_dir",
+        delay_ms: int = 20000,
+        jb_mode: str = "auto",
+        auto_zh_hans: str = "0",
+    ) -> None:
         content = (
             f"JB_ROOT='{self.jb_root}'\n"
             f"JB_MODE='{jb_mode}'\n"
@@ -81,14 +89,22 @@ class TestJbHttpPayloadApi(unittest.TestCase):
             f"JB_PAYLOAD_DIR='{self.payload_dir}'\n"
             f"JB_PAYLOAD_DELAY_MS='{delay_ms}'\n"
             f"JB_SERVED_DIR='{self.served_dir}'\n"
+            f"JB_AUTO_ZH_HANS='{auto_zh_hans}'\n"
         )
         self.env_file.write_text(content, encoding="utf-8")
 
-    def invoke_cgi(self, method: str, uri: str) -> tuple[str, dict[str, str], bytes]:
+    def invoke_cgi(
+        self,
+        method: str,
+        uri: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> tuple[str, dict[str, str], bytes]:
         env = os.environ.copy()
         env["PS5BLOCK_JB_ENV_FILE"] = str(self.env_file)
         env["REQUEST_METHOD"] = method
         env["REQUEST_URI"] = uri
+        if extra_env:
+            env.update(extra_env)
         proc = subprocess.run(
             ["/bin/sh", str(JB_HTTP_SCRIPT)],
             env=env,
@@ -214,6 +230,41 @@ class TestJbHttpPayloadApi(unittest.TestCase):
         self.assertEqual(manifest["mode"], "pldmgr")
         self.assertEqual(manifest["delay_ms"], 15000)
 
+    def test_pldmgr_ensure_zh_opt_in_and_cooldown(self) -> None:
+        # Off by default: must never queue
+        st_off, _, body_off = self.invoke_cgi("GET", "/pldmgr/ensure-zh?wait=1", {"REMOTE_ADDR": "192.168.3.210"})
+        self.assertEqual(st_off, "200 OK")
+        self.assertEqual(json.loads(body_off), {"enabled": False, "queued": False})
+
+        # Enabled: queues once with mock ps5block and respects 20s cooldown on immediate retry
+        self.write_jb_env(payload_mode="pldmgr", auto_zh_hans="1")
+        call_log = self.base / "zh-auto.log"
+        fake_bin = self.base / "fake-ps5block"
+        fake_bin.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{call_log}'\n",
+            encoding="utf-8",
+        )
+        fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IXUSR)
+
+        st_on, _, body_on = self.invoke_cgi(
+            "GET",
+            "/pldmgr/ensure-zh?wait=1",
+            {"REMOTE_ADDR": "192.168.3.210", "PS5BLOCK_BIN": str(fake_bin)},
+        )
+        self.assertEqual(st_on, "200 OK")
+        parsed_on = json.loads(body_on)
+        self.assertTrue(parsed_on["enabled"])
+        self.assertTrue(parsed_on["queued"])
+        self.assertEqual(parsed_on["wait_sec"], 25)
+
+        st_dup, _, body_dup = self.invoke_cgi(
+            "GET",
+            "/pldmgr/ensure-zh?wait=1",
+            {"REMOTE_ADDR": "192.168.3.210", "PS5BLOCK_BIN": str(fake_bin)},
+        )
+        self.assertEqual(st_dup, "200 OK")
+        self.assertEqual(json.loads(body_dup).get("reason"), "cooldown")
+
 
 class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def setUp(self) -> None:
@@ -276,7 +327,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.2.1")
+        self.assertEqual(ver_proc.stdout.strip(), "2.2.2")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -334,6 +385,155 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.assertEqual(del_proc.returncode, 0, del_proc.stderr)
         self.assertFalse(stored.exists())
         self.assertFalse(served_state.exists())
+
+    def test_pldmgr_ensure_zh_via_curl_and_nc_fallback(self) -> None:
+        import socket
+
+        # Loopback targets must always be rejected by valid_ip4_single
+        loopback_res = self.run_cli("pldmgr-ensure-zh", "127.0.0.1", "auto")
+        self.assertEqual(loopback_res.returncode, 3)
+        self.assertEqual(json.loads(loopback_res.stdout)["status"], "no_ip")
+
+        # Discover a bindable non-loopback IPv4 on this host so both curl and nc hit a real HTTPServer
+        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe_sock.connect(("192.0.2.1", 80))
+            bind_ip = probe_sock.getsockname()[0]
+        finally:
+            probe_sock.close()
+        self.assertFalse(bind_ip.startswith("127."), f"Expected non-loopback IPv4, got {bind_ip}")
+
+        sample_zh = b"\x7fELF-syslang-zh-Hans-v0.3b-test"
+        zh_file = self.base / "syslang-zh-Hans-v0.3b.elf"
+        zh_file.write_bytes(sample_zh)
+
+        for force_nc in ("0", "1"):
+            state: dict[str, object] = {
+                "items": [],
+                "config": {"AUTOLOAD_ENABLED": False, "AUTOLOAD_LIST": "local/ftpsrv"},
+                "uploaded_bytes": b"",
+                "launched": [],
+            }
+
+            class MockPldmgrHandler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                    return
+
+                def do_GET(self) -> None:
+                    if self.headers.get("X-PLDMGR-Request") != "1":
+                        self.send_response(403)
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+                    if self.path == "/list_payloads":
+                        payload = json.dumps({"items": state["items"]}, indent=2).encode("utf-8")
+                    elif self.path == "/get_config":
+                        payload = json.dumps(state["config"]).encode("utf-8")
+                    else:
+                        self.send_response(404)
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                def do_POST(self) -> None:
+                    if self.headers.get("X-PLDMGR-Request") != "1":
+                        self.send_response(403)
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = self.rfile.read(length) if length > 0 else b""
+                    if self.path.startswith("/manage:upload?"):
+                        state["uploaded_bytes"] = body
+                        state["items"] = [
+                            {
+                                "slot": "local/syslang-zh-hans",
+                                "path": "/data/pldmgr/payloads/local/syslang-zh-hans/syslang-zh-Hans-v0.3b.elf",
+                            }
+                        ]
+                        reply = b"OK"
+                    elif self.path == "/set_config":
+                        state["config"] = json.loads(body.decode("utf-8"))
+                        reply = b"OK"
+                    elif self.path.startswith("/loadpayload:"):
+                        cast_launched = state["launched"]
+                        assert isinstance(cast_launched, list)
+                        cast_launched.append(self.path.split(":", 1)[1])
+                        reply = b"OK"
+                    else:
+                        self.send_response(404)
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(reply)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(reply)
+
+            server = HTTPServer((bind_ip, 0), MockPldmgrHandler)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                extra = {
+                    "PS5BLOCK_PLDMGR_PORT": str(port),
+                    "PS5BLOCK_ZH_ELF": str(zh_file),
+                    "PS5BLOCK_FORCE_NC_HTTP": force_nc,
+                }
+                # First run (auto): installs, preserves local/ftpsrv + appends local/syslang-zh-hans, launches once
+                first = self.run_cli("pldmgr-ensure-zh", bind_ip, "auto", extra_env=extra)
+                self.assertEqual(first.returncode, 0, f"force_nc={force_nc}: {first.stdout} {first.stderr}")
+                r1 = json.loads(first.stdout)
+                self.assertEqual(r1["status"], "installed")
+                self.assertTrue(r1["installed"])
+                self.assertTrue(r1["autoload_added"])
+                self.assertTrue(r1["launched"])
+                self.assertEqual(state["uploaded_bytes"], sample_zh)
+                self.assertEqual(
+                    state["config"],
+                    {"AUTOLOAD_ENABLED": True, "AUTOLOAD_LIST": "local/ftpsrv,local/syslang-zh-hans"},
+                )
+                self.assertEqual(len(state["launched"]), 1)
+
+                # Second run (auto): idempotent no-op, must NOT double-launch
+                second = self.run_cli("pldmgr-ensure-zh", bind_ip, "auto", extra_env=extra)
+                self.assertEqual(second.returncode, 0, second.stdout)
+                r2 = json.loads(second.stdout)
+                self.assertEqual(r2["status"], "already_ready")
+                self.assertFalse(r2["installed"])
+                self.assertFalse(r2["autoload_added"])
+                self.assertFalse(r2["launched"])
+                self.assertEqual(len(state["launched"]), 1)
+
+                # Explicit apply: launches again on demand
+                third = self.run_cli("pldmgr-ensure-zh", bind_ip, "apply", extra_env=extra)
+                self.assertEqual(third.returncode, 0, third.stdout)
+                r3 = json.loads(third.stdout)
+                self.assertEqual(r3["status"], "already_ready")
+                self.assertTrue(r3["launched"])
+                self.assertEqual(len(state["launched"]), 2)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_sony_oui_registry_includes_latest_ps5_slim_prefixes(self) -> None:
+        oui_lines = [
+            line.strip().lower()
+            for line in (REPO_ROOT / "src/usr/share/ps5block/oui.txt").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertGreaterEqual(len(oui_lines), 45)
+        for prefix in ("54:e6:fd", "b4:1f:4d", "c0:15:1b", "98:fa:2e"):
+            self.assertIn(prefix, oui_lines)
 
 
 class TestFrontendAndUiContracts(unittest.TestCase):

@@ -784,6 +784,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       [bEl, bRe, bPm, bAu].forEach(armGuardTile);
       applyLanguage();
       focusTile(bOpenPm);
+      try { fetch("/pldmgr/ensure-zh?_=" + Date.now(), { cache: "no-store" }).catch(function() {}); } catch (e) {}
     });
   }
 })();

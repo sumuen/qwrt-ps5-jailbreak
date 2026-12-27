@@ -11,6 +11,8 @@ JB_PAYLOAD_MODE="pldmgr"
 JB_PAYLOAD_DIR="/etc/ps5block/payloads"
 JB_PAYLOAD_DELAY_MS="20000"
 JB_SERVED_DIR="/var/run/ps5block/served"
+JB_AUTO_ZH_HANS="0"
+PS5BLOCK_BIN="${PS5BLOCK_BIN:-/usr/sbin/ps5block}"
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 
 method="${REQUEST_METHOD:-GET}"
@@ -208,7 +210,59 @@ serve_payload_file() {
 	fi
 }
 
+send_json_ok() {
+	local body="$1" len
+	len="$(printf '%s' "$body" | wc -c | tr -d '[:space:]')"
+	printf 'Status: 200 OK\r\n'
+	printf 'Content-Type: application/json; charset=utf-8\r\n'
+	printf 'Content-Length: %s\r\n' "$len"
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf 'Pragma: no-cache\r\n'
+	printf '\r\n'
+	[ "$method" = "HEAD" ] || printf '%s' "$body"
+}
+
+serve_pldmgr_ensure_zh() {
+	local ip="${REMOTE_ADDR:-}" wait_sec=0 stamp_dir stamp_file now prev=0
+	case "$method" in
+		GET|POST|HEAD) ;;
+		*) send_method_not_allowed; exit 0 ;;
+	esac
+	if [ "$JB_AUTO_ZH_HANS" != "1" ]; then
+		send_json_ok '{"enabled":false,"queued":false}'
+		exit 0
+	fi
+	if ! printf '%s\n' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+		send_json_ok '{"enabled":true,"queued":false,"reason":"no_ipv4"}'
+		exit 0
+	fi
+	case "&$qs&" in
+		*"&wait=1&"*) wait_sec=25 ;;
+	esac
+	stamp_dir="$(dirname "$JB_SERVED_DIR")"
+	mkdir -p "$stamp_dir" 2>/dev/null || true
+	stamp_file="$stamp_dir/zh-auto-${ip}.ts"
+	now="$(date +%s 2>/dev/null || echo 0)"
+	if [ -r "$stamp_file" ]; then
+		read -r prev < "$stamp_file" 2>/dev/null || prev=0
+		case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+	fi
+	if [ "$prev" -gt 0 ] && [ $((now - prev)) -lt 20 ]; then
+		send_json_ok '{"enabled":true,"queued":false,"reason":"cooldown"}'
+		exit 0
+	fi
+	printf '%s\n' "$now" > "$stamp_file" 2>/dev/null || true
+	if [ "$method" != "HEAD" ] && [ -x "$PS5BLOCK_BIN" ]; then
+		( "$PS5BLOCK_BIN" pldmgr-ensure-zh "$ip" auto "$wait_sec" </dev/null >/dev/null 2>&1 ) &
+	fi
+	send_json_ok "{\"enabled\":true,\"queued\":true,\"ip\":\"$(json_escape "$ip")\",\"wait_sec\":${wait_sec}}"
+}
+
 case "$path" in
+	/pldmgr/ensure-zh)
+		serve_pldmgr_ensure_zh
+		exit 0
+		;;
 	/payloads/list)
 		serve_payload_list
 		exit 0

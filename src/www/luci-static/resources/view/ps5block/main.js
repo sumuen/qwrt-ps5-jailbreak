@@ -23,6 +23,7 @@ var callPayloadCheck = rpc.declare({ object: 'ps5block', method: 'payload_check'
 var callJbPayloadSave = rpc.declare({ object: 'ps5block', method: 'jb_payload_save', params: [ 'name' ], expect: { '': {} } });
 var callJbPayloadDelete = rpc.declare({ object: 'ps5block', method: 'jb_payload_delete', params: [ 'name' ], expect: { '': {} } });
 var callJbPayloadSend = rpc.declare({ object: 'ps5block', method: 'jb_payload_send', params: [ 'target', 'name' ], expect: { '': {} } });
+var callPldmgrEnsureZh = rpc.declare({ object: 'ps5block', method: 'pldmgr_ensure_zh', params: [ 'target', 'mode' ], expect: { '': {} } });
 
 var PAYLOAD_PATH = '/tmp/ps5block-payload/upload.bin';
 
@@ -389,6 +390,32 @@ return view.extend({
 				return self.updateStatus(true);
 			}
 			ui.addNotification(null, E('p', [ _('Deleting payload failed: %s').format((delReply && (delReply.error || delReply.result)) || '?') ]), 'danger');
+		});
+	},
+
+	ensureZhHelper: function(target, label) {
+		if (!target) {
+			ui.addNotification(null, E('p', [ _('Select a PS5 or enter its IP address first.') ]), 'warning');
+			return Promise.resolve();
+		}
+		label = label || target;
+		return callPldmgrEnsureZh(target, 'apply').then(function(reply) {
+			var st = reply && reply.status;
+			if (st === 'installed') {
+				ui.addNotification(null, E('p', [ _('Installed Simplified Chinese patch (ps5-syslang v0.3b) on %s, added it to autoload, and switched system language.').format(label) ]), 'info');
+			} else if (st === 'configured') {
+				ui.addNotification(null, E('p', [ _('Simplified Chinese patch was already installed on %s; added it to Payload Manager autoload and launched it.').format(label) ]), 'info');
+			} else if (st === 'already_ready') {
+				ui.addNotification(null, E('p', [ _('Simplified Chinese patch is already installed and enabled in autoload on %s; launched it again.').format(label) ]), 'info');
+			} else if (st === 'offline') {
+				ui.addNotification(null, E('p', [ _('Payload Manager (:8084) on %s is not reachable. Run jailbreak on the PS5 first.').format(label) ]), 'warning');
+			} else if (st === 'no_ip') {
+				ui.addNotification(null, E('p', [ _('No IP address found for this PS5; make sure it is powered on and connected.') ]), 'warning');
+			} else {
+				ui.addNotification(null, E('p', [ _('Simplified Chinese helper failed: %s').format((reply && (reply.error || reply.result)) || '?') ]), 'danger');
+			}
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('Simplified Chinese helper failed: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
 		});
 	},
 
@@ -863,6 +890,30 @@ return view.extend({
 				]),
 				E('div', { 'class': 'ps5jb-actions', 'style': 'margin-bottom:12px' }, libActions),
 				E('div', { 'class': 'ps5jb-table-wrap' }, [ libTable ])
+			]),
+			E('div', { 'class': 'ps5jb-card' }, [
+				E('div', { 'class': 'ps5jb-hero-top' }, [
+					E('h3', { 'style': 'margin:0' }, _('Simplified Chinese Helper (Japan Region-Locked PS5)')),
+					jb.auto_zh_hans ? badge('ok', _('Auto-detect on')) : badge('off', _('Manual only'))
+				]),
+				E('p', { 'style': 'opacity:.85;margin-top:8px' },
+					_('Checks Payload Manager (:8084) on the target PS5 for ps5-syslang. If missing, automatically uploads bundled syslang-zh-Hans v0.3b (FW ≤ 14.42), adds it to AUTOLOAD_LIST, and switches the system UI to Simplified Chinese.')),
+				E('div', { 'class': 'ps5jb-actions' }, [
+					E('button', {
+						'class': 'cbi-button cbi-button-apply',
+						'click': ui.createHandlerFn(this, function() {
+							var ip = getTarget();
+							return self.ensureZhHelper(ip, getLabel(ip));
+						})
+					}, _('Detect, Install & Add to Autoload')),
+					!jb.auto_zh_hans ? E('button', {
+						'class': 'cbi-button',
+						'click': function(ev) {
+							ev.preventDefault();
+							self.switchTab('settings');
+						}
+					}, _('Enable Auto-Detect in Settings')) : ''
+				])
 			])
 		]);
 	},
@@ -1226,6 +1277,11 @@ return view.extend({
 		o.placeholder = '20000';
 		o.default = '20000';
 		o.depends('jb_payload_mode', 'router_dir');
+
+		o = s.taboption('jb_host', form.Flag, 'jb_auto_zh_hans', _('Auto-install Simplified Chinese (Japan region-locked PS5)'),
+			_('Optional (off by default). After jailbreak, automatically checks Payload Manager (:8084) and installs bundled ps5-syslang zh-Hans v0.3b into autoload if missing.'));
+		o.default = '0';
+		o.rmempty = false;
 
 		o = s.taboption('jb_host', form.Value, 'jb_host_http_port', _('HTTP port'),
 			_('Local HTTP port serving jailbreak pages (avoids LuCI port 80).'));

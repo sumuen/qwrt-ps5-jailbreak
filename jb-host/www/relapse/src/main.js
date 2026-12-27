@@ -346,6 +346,7 @@ async function main(userlandRW) {
       const payloadUrl = params.get("autoload") || defaultUrl;
       const dest = "http://127.0.0.1:9021/?uri=" + encodeURIComponent(payloadUrl);
       log(`loading Payload Manager in ${(delay / 1000).toFixed(1)}s: ${payloadUrl}`, "info");
+      try { fetch("/pldmgr/ensure-zh?wait=1&_=" + Date.now(), { cache: "no-store" }).catch(() => {}); } catch (e) {}
       setTimeout(() => {
         try {
           window.location.href = dest;

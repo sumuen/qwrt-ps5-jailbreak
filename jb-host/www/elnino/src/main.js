@@ -228,6 +228,7 @@ async function main() {
     logger.info('=== Jailbreak complete - starting autoloader payload now ===');
     logger.info(`via elfldr: ${dest}`);
     set_status('Starting autoloader...');
+    try { fetch('/pldmgr/ensure-zh?wait=1&_=' + Date.now(), { cache: 'no-store' }).catch(() => {}); } catch (e) {}
     setTimeout(() => { try { window.location.href = dest; } catch (e) {} }, delay);
   } catch (e) {
     logger.error(`autoload: ${(e && e.message) || e}`);

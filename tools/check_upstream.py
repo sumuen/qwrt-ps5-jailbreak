@@ -98,6 +98,35 @@ def fetch_github_api(url: str, token: str) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
+def fetch_text_url(url: str) -> str:
+    headers = {"User-Agent": "qwrt-ps5-jailbreak-upstream-checker"}
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=25) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def parse_local_oui_set(oui_path: Path) -> set[str]:
+    found: set[str] = set()
+    for raw_line in oui_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip().lower()
+        if not line or line.startswith("#"):
+            continue
+        found.add(line)
+    return found
+
+
+def parse_wireshark_manuf_ouis(manuf_text: str, vendor_match: str) -> set[str]:
+    needle = vendor_match.lower()
+    found: set[str] = set()
+    for line in manuf_text.splitlines():
+        if not line or line.startswith("#") or needle not in line.lower():
+            continue
+        prefix = line.split()[0].strip().lower()
+        if len(prefix) == 8 and prefix.count(":") == 2:
+            found.add(prefix)
+    return found
+
+
 def inspect_upstream_component(comp: dict[str, Any], token: str) -> dict[str, Any]:
     repo = comp["repo"]
     track = comp["track"]
@@ -115,6 +144,25 @@ def inspect_upstream_component(comp: dict[str, Any], token: str) -> dict[str, An
         "drifted": False,
         "error": None,
     }
+
+    if track == "wireshark_oui":
+        oui_file = REPO_ROOT / comp["oui_file"]
+        vendor_match = comp.get("vendor_match") or "Sony Interactive Entertainment"
+        local_ouis = parse_local_oui_set(oui_file)
+        entry["pinned_tag"] = f"{len(local_ouis)} OUIs"
+        try:
+            manuf_text = fetch_text_url(comp["url"])
+            remote_ouis = parse_wireshark_manuf_ouis(manuf_text, vendor_match)
+            missing = sorted(remote_ouis - local_ouis)
+            entry["latest_tag"] = f"{len(remote_ouis)} OUIs"
+            if missing:
+                entry["drifted"] = True
+                entry["latest_commit_message"] = "new IEEE OUIs: " + ", ".join(missing)
+            else:
+                entry["latest_commit_message"] = "in sync with IEEE MA-L"
+        except Exception as exc:  # noqa: BLE001
+            entry["error"] = f"oui fetch error: {exc}"
+        return entry
 
     if track in ("release", "release_and_commit"):
         try:

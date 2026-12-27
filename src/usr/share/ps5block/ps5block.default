@@ -60,6 +60,9 @@ config ps5block 'main'
 	option jb_payload_mode 'pldmgr'
 	option jb_payload_dir '/etc/ps5block/payloads'
 	option jb_payload_delay_ms '20000'
+	# Optional (opt-in, default 0): auto-install ps5-syslang zh-Hans v0.3b into Payload Manager (:8084)
+	# and add it to AUTOLOAD_LIST for Japan region-locked PS5 consoles
+	option jb_auto_zh_hans '0'
 
 # Consoles added by hand (or excluded from auto-detection with enabled '0')
 #config console

@@ -107,8 +107,44 @@
       "repo": "dyadf/luci-app-ps5block",
       "track": "release",
       "pinned_tag": "v1.6.0",
-      "notes": "Customized to 2.2.1-qwrt; tracks upstream update-blocker domain and nftables fixes.",
+      "notes": "Customized to 2.2.2-qwrt; tracks upstream update-blocker domain and nftables fixes.",
       "bundled_files": []
+    },
+    {
+      "id": "ps5-syslang",
+      "label": "PS5 SysLang (zh-Hans Region-Locked Helper)",
+      "repo": "owendswang/ps5-syslang",
+      "track": "release",
+      "pinned_tag": "v0.3b",
+      "notes": "Optional opt-in Simplified Chinese patch bundled for Japan region-locked PS5 consoles (supports up to FW 14.42 via EchoStretch/sdk).",
+      "bundled_files": [
+        {
+          "path": "jb-host/www/extras/syslang-zh-Hans-v0.3b.elf",
+          "sha256": "03e5fd471735fd05d6774b64c0e3e133894787b4ce87df56d5be5e51141720de"
+        }
+      ]
+    },
+    {
+      "id": "ieee-sony-oui",
+      "label": "IEEE MA-L Sony Interactive Entertainment OUIs",
+      "repo": "wireshark/manuf",
+      "track": "wireshark_oui",
+      "url": "https://www.wireshark.org/download/automated/data/manuf",
+      "vendor_match": "Sony Interactive Entertainment",
+      "oui_file": "src/usr/share/ps5block/oui.txt",
+      "pinned_count": 45,
+      "notes": "Authoritative IEEE MA-L Sony Interactive Entertainment Inc. MAC prefixes synced from Wireshark manuf (includes 2025/2026 Slim/Pro prefixes such as 54:e6:fd, b4:1f:4d, c0:15:1b).",
+      "bundled_files": [
+        {
+          "path": "src/usr/share/ps5block/oui.txt",
+          "sha256": "78eaea0246430d15e610db14f9cf9b51242b510a02e95d77568b62cce4f638dc",
+          "require_ascii": [
+            "54:e6:fd",
+            "b4:1f:4d",
+            "c0:15:1b"
+          ]
+        }
+      ]
     }
   ]
 }

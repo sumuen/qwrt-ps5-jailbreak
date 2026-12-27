@@ -1,6 +1,6 @@
 # 工作原理与网络架构说明
 
-本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.1-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
+本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.2-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
 
 ## 1. 三重防更新防线与代理协同
 
@@ -50,3 +50,8 @@
   - `ElNino` 与 `Relapse` 在越狱完成后查询 `/payloads/list`，若为 `router_dir` 模式则自动跳转至 `/inject.html#auto`（1.5 秒自动倒计时，无需依赖 PS5 浏览器不触发的 `R2` 按键）。
   - 每次向 `127.0.0.1:9021` 发起 `/?uri=`（兼容旧版 `elfldr` 无 CORS 头并防双发）后，轮询 `/payloads/list` 等待路由器确认 `served > baseline`，再倒计时 `jb_payload_delay_ms`（默认 `20000 ms`）发送下一个载荷，为 `kstuff` 等异步补丁留足执行时间，避免连续注入卡死。
 - **LuCI 载荷库管理**：在「服务 → PS5 越狱 → 推送载荷」中可直接上传（支持可选自定义顺序文件名）、查看下载回执次数、一键手动推送至 PS5（保留库内原文件）或删除。
+
+## 5. 官方 Sony IEEE OUI 自动入网与可选简体中文助手（`v2.2.2`）
+
+- **45 条官方 IEEE MA-L Sony OUI 同步**：`src/usr/share/ps5block/oui.txt` 与 Wireshark IEEE `manuf`（Sony Interactive Entertainment Inc.）保持 45 条全量同步，覆盖 2025–2026 新款 PS5 Slim / Pro（含 `54:e6:fd`、`b4:1f:4d`、`c0:15:1b` 等新前缀），配合 `/etc/hotplug.d/dhcp/90-ps5block` 实现插网线即 2 秒自动捕获防护；并由 `UPSTREAM_MANIFEST.json`（`wireshark_oui`）纳入持续上游漂移追踪。
+- **可选 Payload Manager 简体中文助手（默认关闭 `jb_auto_zh_hans=0`）**：内置官方 `owendswang/ps5-syslang v0.3b`（`jb-host/www/extras/syslang-zh-Hans-v0.3b.elf`，支持至 FW 14.42）。勾选「越狱后自动安装并启用简体中文」后，越狱页完成后向 `/pldmgr/ensure-zh` 发起不阻塞请求，由路由器纯 POSIX Shell（`curl` 优先、无 `curl` 自动回退 `nc` 裸 HTTP/1.1）幂等查询 PS5 `:8084` Payload Manager：缺失时上传并保留既有自启项追加 `local/syslang-zh-hans`，首次安装自动执行切换；也可在 LuCI「推送载荷」页随时一键检查/启用。
