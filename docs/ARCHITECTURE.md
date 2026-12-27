@@ -1,6 +1,6 @@
 # 工作原理与网络架构说明
 
-本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.0.0-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
+本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.2.0-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
 
 ## 1. 三重防更新防线与代理协同
 
@@ -38,3 +38,15 @@
 - **防重复加载双层锁**：
   - **第一道锁（首页 `index.html`）**：检测到 PS5 UA 时向本机 `:8084/favicon.svg`（665 字节，900ms 超时）发起无副作用探测（不碰 `:9021`）。若在线则亮绿提示已越狱、默认焦点移至「打开 Payload Manager 控制台」，其余越狱卡片置灰且需原地两次按 `×` 确认（按 `○` 立即取消）。
   - **第二道锁（跳转前刹车）**：`Relapse` 与 `ElNino` 在自动交接前再次探测本机 `:8084`，若已运行则直接中止交接并记录日志。
+
+## 4. 路由器目录直推模式（`jb_payload_mode=router_dir`，零 Python）
+
+针对希望免插 U 盘、把 `.elf` / `.bin` 载荷统一存放在路由器端并按顺序自动注入的场景，插件提供可选的**路由器目录直推模式**（默认仍保持 `pldmgr` 内置加载器）：
+
+- **纯 POSIX Shell CGI + 原生 `uhttpd`**：由 `/usr/libexec/ps5block/jb-http` 实时扫描 `jb_payload_dir`（默认 `/etc/ps5block/payloads`，也可指向路由器 U 盘或存储挂载点），零 Python 依赖，增删文件无需重启服务：
+  - `GET /payloads/list`：按 BusyBox `awk` 长度前缀自然排序（`2-a.elf < 10-kstuff.elf < 20-ps5upload.elf`）返回合法 `.elf`/`.bin` 清单、大小、模式、冷却时间与下载回执计数（自动忽略隐藏文件、子目录与校验文本）。
+  - `GET /payloads/<name>`：严格按 `elfldr` 的 `sceHttp` 要求返回 `200 OK`、`Content-Type: application/octet-stream`、未压缩精确 `Content-Length`，并校验路径与符号链接防逃逸；仅在完整 `GET` 输出后原子递增 `/var/run/ps5block/served/<name>.state`（`HEAD` 探测不误记）。
+- **下载回执 + 防死机冷却（`jb-host/www/inject.html`）**：
+  - `ElNino` 与 `Relapse` 在越狱完成后查询 `/payloads/list`，若为 `router_dir` 模式则自动跳转至 `/inject.html#auto`（1.5 秒自动倒计时，无需依赖 PS5 浏览器不触发的 `R2` 按键）。
+  - 每次向 `127.0.0.1:9021` 发起 `/?uri=`（兼容旧版 `elfldr` 无 CORS 头并防双发）后，轮询 `/payloads/list` 等待路由器确认 `served > baseline`，再倒计时 `jb_payload_delay_ms`（默认 `20000 ms`）发送下一个载荷，为 `kstuff` 等异步补丁留足执行时间，避免连续注入卡死。
+- **LuCI 载荷库管理**：在「服务 → PS5 越狱 → 推送载荷」中可直接上传（支持可选自定义顺序文件名）、查看下载回执次数、一键手动推送至 PS5（保留库内原文件）或删除。

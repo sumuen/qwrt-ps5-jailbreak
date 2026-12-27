@@ -9,11 +9,11 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.1.0"
+VERSION="2.2.0"
 TABLE="ps5block"
 SHARE="/usr/share/ps5block"
 OUI_FILE="$SHARE/oui.txt"
-STATE_DIR="/var/run/ps5block"
+STATE_DIR="${PS5BLOCK_STATE_DIR:-/var/run/ps5block}"
 DNS_STATE="/etc/ps5block.dns"
 CRON_FILE="/etc/crontabs/root"
 CRON_TAG="#ps5block"
@@ -41,6 +41,8 @@ JB_HTTPS_PID="$STATE_DIR/jb-https.pid"
 JB_ENV_FILE="$STATE_DIR/jb-host.env"
 JB_SIG_FILE="$STATE_DIR/jb-host.sig"
 JB_DEFAULT_ROOT="/usr/share/ps5block/jb-host/www"
+JB_DEFAULT_PAYLOAD_DIR="/etc/ps5block/payloads"
+JB_SERVED_DIR="$STATE_DIR/served"
 
 # Update server naming: <d|f|h><region>01.ps5.update.playstation.net
 REGIONS="au br cn eu hk jp kr mx ru sa tw uk us"
@@ -386,6 +388,87 @@ jb_root() {
 	[ -n "$r" ] && echo "$r" || echo "$JB_DEFAULT_ROOT"
 }
 
+jb_payload_mode() {
+	case "$(cfg jb_payload_mode pldmgr)" in
+		router_dir) echo router_dir ;;
+		*) echo pldmgr ;;
+	esac
+}
+
+jb_payload_dir() {
+	local d
+	d="$(cfg jb_payload_dir "$JB_DEFAULT_PAYLOAD_DIR")"
+	case "$d" in
+		""|"/"|*'..'*|*"'"*|*'
+'*|*'	'*)
+			echo "$JB_DEFAULT_PAYLOAD_DIR"
+			return
+			;;
+		/*)
+			# Strip trailing slashes while preserving a clean absolute path
+			while [ "${d%/}" != "$d" ] && [ "$d" != "/" ]; do d="${d%/}"; done
+			[ -n "$d" ] && [ "$d" != "/" ] && echo "$d" || echo "$JB_DEFAULT_PAYLOAD_DIR"
+			;;
+		*)
+			echo "$JB_DEFAULT_PAYLOAD_DIR"
+			;;
+	esac
+}
+
+jb_payload_delay_ms() {
+	local ms
+	ms="$(cfg jb_payload_delay_ms 20000)"
+	case "$ms" in ''|*[!0-9]*) ms=20000 ;; esac
+	if [ "$ms" -lt 0 ] || [ "$ms" -gt 60000 ]; then ms=20000; fi
+	echo "$ms"
+}
+
+jb_payload_valid_name() {
+	case "$1" in
+		""|.*|*/*|*\\*|*..*|*" "*) return 1 ;;
+	esac
+	case "$1" in
+		*.elf|*.ELF|*.bin|*.BIN) ;;
+		*) return 1 ;;
+	esac
+	printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9._+-]+\.(elf|ELF|bin|BIN)$'
+}
+
+jb_payload_list_names() { # $1=dir; natural sort compatible with BusyBox awk
+	local dir="$1" f name
+	[ -d "$dir" ] || return 0
+	for f in "$dir"/*; do
+		[ -f "$f" ] && [ -r "$f" ] || continue
+		name="$(basename "$f")"
+		jb_payload_valid_name "$name" || continue
+		printf '%s\n' "$name"
+	done | awk '
+	{
+		orig = $0
+		s = tolower(orig)
+		key = ""
+		while (match(s, /[0-9]+/)) {
+			num = substr(s, RSTART, RLENGTH)
+			sub(/^0+/, "", num)
+			if (num == "") num = "0"
+			key = key substr(s, 1, RSTART - 1) sprintf("\001%04d%s\002", length(num), num)
+			s = substr(s, RSTART + RLENGTH)
+		}
+		key = key s
+		printf "%s\t%s\n", key, orig
+	}' | LC_ALL=C sort | cut -f2-
+}
+
+jb_payload_served_pair() { # $1=name -> "<count> <last_served>"
+	local sf="$JB_SERVED_DIR/$1.state" cnt=0 ts=0
+	if [ -r "$sf" ]; then
+		read -r cnt ts < "$sf" 2>/dev/null || { cnt=0; ts=0; }
+		case "$cnt" in ''|*[!0-9]*) cnt=0 ;; esac
+		case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+	fi
+	printf '%s %s\n' "$cnt" "$ts"
+}
+
 jb_http_port() {
 	local p
 	p="$(cfg jb_host_http_port 18080)"
@@ -509,7 +592,7 @@ jb_host_stop() {
 }
 
 jb_host_sync() {
-	local lan_ip http_port https_port root mode cert_fp sig old_sig need_restart=0 item ip bind_http bind_https
+	local lan_ip http_port https_port root mode pmode pdir pdelay cert_fp sig old_sig need_restart=0 item ip bind_http bind_https
 	if [ "$(cfg enabled 0)" != "1" ] || [ "$(jb_enabled)" != "1" ]; then
 		jb_host_stop
 		return 0
@@ -520,6 +603,9 @@ jb_host_sync() {
 	https_port="$(jb_https_port)"
 	root="$(jb_root)"
 	mode="$(jb_mode)"
+	pmode="$(jb_payload_mode)"
+	pdir="$(jb_payload_dir)"
+	pdelay="$(jb_payload_delay_ms)"
 
 	if [ ! -r "$root/index.html" ]; then
 		log "WARN: jb-host root not ready: $root/index.html"
@@ -536,19 +622,24 @@ jb_host_sync() {
 		return 1
 	fi
 
-	mkdir -p "$STATE_DIR" "$JB_HTTP_STAGE/cgi-bin" "$JB_HTTPS_STAGE/cgi-bin"
+	mkdir -p "$STATE_DIR" "$JB_SERVED_DIR" "$JB_HTTP_STAGE/cgi-bin" "$JB_HTTPS_STAGE/cgi-bin"
+	mkdir -p "$pdir" 2>/dev/null || true
 	cat > "$JB_ENV_FILE.tmp" <<EOF
 JB_ROOT='$root'
 JB_MODE='$mode'
 JB_LAN_IP='$lan_ip'
 JB_HTTP_PORT='$http_port'
 JB_HTTPS_PORT='$https_port'
+JB_PAYLOAD_MODE='$pmode'
+JB_PAYLOAD_DIR='$pdir'
+JB_PAYLOAD_DELAY_MS='$pdelay'
+JB_SERVED_DIR='$JB_SERVED_DIR'
 EOF
 	mv "$JB_ENV_FILE.tmp" "$JB_ENV_FILE"
 
-	# Stage HTTP docroot with symlinks to static assets (exclude netstart so GET/POST both hit CGI)
+	# Stage HTTP docroot with symlinks to static assets (exclude netstart and payloads so CGI handles them)
 	ln -snf "$JB_CGI_DIR/jb-http" "$JB_HTTP_STAGE/cgi-bin/jb-http"
-	for item in elnino relapse hb.js index.html; do
+	for item in elnino relapse hb.js index.html inject.html; do
 		if [ -e "$root/$item" ]; then
 			ln -snf "$root/$item" "$JB_HTTP_STAGE/$item"
 		else
@@ -1386,6 +1477,114 @@ payloads_json() {
 	json_dump
 }
 
+jb_payload_list_json() {
+	local pmode pdir pdelay dex=0 name sz sp cnt ts
+	pmode="$(jb_payload_mode)"
+	pdir="$(jb_payload_dir)"
+	pdelay="$(jb_payload_delay_ms)"
+	[ -d "$pdir" ] && dex=1
+	json_init
+	json_add_string mode "$pmode"
+	json_add_string dir "$pdir"
+	json_add_boolean dir_exists "$dex"
+	json_add_int delay_ms "$pdelay"
+	json_add_array payloads
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		sz="$(wc -c < "$pdir/$name" 2>/dev/null | tr -d '[:space:]')"
+		case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+		sp="$(jb_payload_served_pair "$name")"
+		cnt="${sp%% *}"
+		ts="${sp#* }"
+		json_add_object
+		json_add_string name "$name"
+		json_add_int size "$sz"
+		json_add_int served "$cnt"
+		json_add_int last_served "$ts"
+		json_close_object
+	done <<EOF
+$(jb_payload_list_names "$pdir")
+EOF
+	json_close_array
+	json_dump
+}
+
+jb_payload_save() { # <filename> (moves $PAYLOAD_DIR/upload.bin into jb_payload_dir)
+	local name="$1" src="$PAYLOAD_DIR/upload.bin" pdir dest sz
+	if ! jb_payload_valid_name "$name"; then
+		rm -f "$src"
+		echo "invalid payload filename (use letters/digits/._+- ending with .elf or .bin): $name" >&2
+		return 2
+	fi
+	if [ ! -s "$src" ]; then
+		rm -f "$src"
+		echo "uploaded payload file is missing or empty" >&2
+		return 2
+	fi
+	pdir="$(jb_payload_dir)"
+	if ! mkdir -p "$pdir" 2>/dev/null; then
+		rm -f "$src"
+		echo "cannot create payload directory: $pdir" >&2
+		return 1
+	fi
+	dest="$pdir/$name"
+	# Copy then atomic rename inside pdir so cross-filesystem moves (/tmp -> /etc or USB) stay atomic
+	if cp "$src" "$dest.tmp.$$" 2>/dev/null && chmod 644 "$dest.tmp.$$" 2>/dev/null && mv -f "$dest.tmp.$$" "$dest" 2>/dev/null; then
+		rm -f "$src" "$JB_SERVED_DIR/$name.state"
+		sz="$(wc -c < "$dest" 2>/dev/null | tr -d '[:space:]')"
+		log "saved router autoload payload '$name' ($sz bytes) to $pdir"
+		return 0
+	fi
+	rm -f "$dest.tmp.$$" "$src"
+	echo "failed to write payload into $pdir (check free space / mount permissions)" >&2
+	return 1
+}
+
+jb_payload_delete() { # <filename>
+	local name="$1" pdir dest
+	if ! jb_payload_valid_name "$name"; then
+		echo "invalid payload filename: $name" >&2
+		return 2
+	fi
+	pdir="$(jb_payload_dir)"
+	dest="$pdir/$name"
+	if [ ! -f "$dest" ]; then
+		echo "payload not found: $name" >&2
+		return 2
+	fi
+	rm -f "$dest" "$JB_SERVED_DIR/$name.state"
+	log "deleted router autoload payload '$name' from $pdir"
+	return 0
+}
+
+jb_payload_send() { # <mac|ip> <filename in jb_payload_dir> (keeps file in router library)
+	local target="$1" name="$2" pdir file ip port sz rc
+	[ -n "$target" ] && [ -n "$name" ] || { echo "usage: ps5block jb-payload-send <mac|ip> <file>" >&2; return 2; }
+	jb_payload_valid_name "$name" || { echo "invalid payload filename: $name" >&2; return 2; }
+	pdir="$(jb_payload_dir)"
+	file="$pdir/$name"
+	[ -f "$file" ] || { echo "payload not found: $name" >&2; return 2; }
+	ip="$(payload_ip "$target")" || { echo "invalid target: $target" >&2; return 2; }
+	[ -n "$ip" ] || { echo "no IP for $target (turn the console on / check DHCP leases)" >&2; return 3; }
+	command -v nc >/dev/null 2>&1 || { echo "nc not found" >&2; return 1; }
+	port="$(payload_port)"
+	if [ "${PS5BLOCK_SKIP_PORTCHECK:-0}" != "1" ]; then
+		if ! port_open "$ip" "$port"; then
+			echo "port $ip:$port closed, not sending (start the loader on the console)" >&2
+			log "router payload '$name' not sent: $ip:$port closed"
+			return 4
+		fi
+	fi
+	sz="$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
+	log "sending router library payload '$name' ($sz bytes) to $ip:$port"
+	nc_to "${PS5BLOCK_NC_TIMEOUT:-15}" "$ip" "$port" < "$file"
+	rc=$?
+	case "$rc" in 124|137|143) rc=0 ;; esac
+	if [ "$rc" = 0 ]; then log "router library payload '$name' sent to $ip:$port"
+	else log "router library payload '$name' to $ip:$port failed (rc=$rc)"; fi
+	return $rc
+}
+
 # --------------------------------------------------------- live activity --
 # Parse active conntrack entries for watched console IPv4s (top 20)
 # prints: proto|src|dst|dport|reply_src|redirected|blocked_ip|packets|bytes|ttl|state
@@ -1699,10 +1898,16 @@ EOF
 	json_close_object
 
 	local jb_en jb_md jb_rt jb_rt_ok=0 jb_lip jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_dr=0 jb_cert=0 jb_cexp="" jb_hpk jb_hspk jb_act=0 jb_dom
+	local jb_pmode jb_pdir jb_pdir_ok=0 jb_pdelay jb_pnames jb_pcount=0 jb_pn jb_psz jb_psp jb_pcnt jb_pts
 	jb_en="$(jb_enabled)"
 	jb_md="$(jb_mode)"
 	jb_rt="$(jb_root)"
 	[ -r "$jb_rt/index.html" ] && jb_rt_ok=1
+	jb_pmode="$(jb_payload_mode)"
+	jb_pdir="$(jb_payload_dir)"
+	[ -d "$jb_pdir" ] && jb_pdir_ok=1
+	jb_pdelay="$(jb_payload_delay_ms)"
+	jb_pnames="$(jb_payload_list_names "$jb_pdir")"
 	jb_lip="$(lan_primary_ip)"
 	jb_hp="$(jb_http_port)"
 	jb_hsp="$(jb_https_port)"
@@ -1720,11 +1925,39 @@ EOF
 	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$jb_en" = "1" ] && [ "$jb_hr" = "1" ] && [ "$jb_hsr" = "1" ] && [ "$jb_dr" = "1" ]; then
 		jb_act=1
 	fi
+	while IFS= read -r jb_pn; do
+		[ -n "$jb_pn" ] && jb_pcount=$((jb_pcount + 1))
+	done <<EOF
+$jb_pnames
+EOF
 
 	json_add_object jb_host
 		json_add_boolean enabled "$jb_en"
 		json_add_boolean active "$jb_act"
 		json_add_string mode "$jb_md"
+		json_add_string payload_mode "$jb_pmode"
+		json_add_string payload_dir "$jb_pdir"
+		json_add_boolean payload_dir_exists "$jb_pdir_ok"
+		json_add_int payload_delay_ms "$jb_pdelay"
+		json_add_int payload_count "$jb_pcount"
+		json_add_array autoload_payloads
+		while IFS= read -r jb_pn; do
+			[ -n "$jb_pn" ] || continue
+			jb_psz="$(wc -c < "$jb_pdir/$jb_pn" 2>/dev/null | tr -d '[:space:]')"
+			case "$jb_psz" in ''|*[!0-9]*) jb_psz=0 ;; esac
+			jb_psp="$(jb_payload_served_pair "$jb_pn")"
+			jb_pcnt="${jb_psp%% *}"
+			jb_pts="${jb_psp#* }"
+			json_add_object
+			json_add_string name "$jb_pn"
+			json_add_int size "$jb_psz"
+			json_add_int served "$jb_pcnt"
+			json_add_int last_served "$jb_pts"
+			json_close_object
+		done <<EOF
+$jb_pnames
+EOF
+		json_close_array
 		json_add_string root "$jb_rt"
 		json_add_boolean root_ready "$jb_rt_ok"
 		json_add_string lan_ip "$jb_lip"
@@ -1976,6 +2209,7 @@ EOF
 		if [ "$jb_en" = "1" ]; then
 			[ "$jb_rt_ok" != "1" ] && json_add_string "" "jb_host_root_missing:$jb_rt"
 			[ "$jb_act" != "1" ] && [ "$jb_rt_ok" = "1" ] && json_add_string "" "jb_host_not_running"
+			[ "$jb_pmode" = "router_dir" ] && [ "$jb_pcount" -eq 0 ] && json_add_string "" "jb_payload_dir_empty:$jb_pdir"
 		fi
 	fi
 	json_close_array
@@ -2010,7 +2244,7 @@ status_text() {
 	rep_m_str="$(echo "$st" | jsonfilter -q -e '@.repeater_shield.macs[*]' | tr '\n' ',' | sed 's/,$//')"
 	rep_d_str="$(echo "$st" | jsonfilter -q -e '@.repeater_shield.detected_macs[*]' | tr '\n' ',' | sed 's/,$//')"
 	echo "Repeater:  enabled=$(echo "$st" | jsonfilter -e '@.repeater_shield.enabled') active=$(echo "$st" | jsonfilter -e '@.repeater_shield.active') macs=${rep_m_str:-none} detected=${rep_d_str:-none} clients=$(echo "$st" | jsonfilter -e '@.repeater_shield.clients_count') packets=$(echo "$st" | jsonfilter -e '@.repeater_shield.packets')"
-	echo "JB Host:   enabled=$(echo "$st" | jsonfilter -e '@.jb_host.enabled') active=$(echo "$st" | jsonfilter -e '@.jb_host.active') mode=$(echo "$st" | jsonfilter -e '@.jb_host.mode') http=$(echo "$st" | jsonfilter -e '@.jb_host.http_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.http_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.http_packets')) https=$(echo "$st" | jsonfilter -e '@.jb_host.https_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.https_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.https_packets')) dns=$(echo "$st" | jsonfilter -e '@.jb_host.dns_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.dns_port')) cert=$(echo "$st" | jsonfilter -e '@.jb_host.cert_valid') root=$(echo "$st" | jsonfilter -e '@.jb_host.root')"
+	echo "JB Host:   enabled=$(echo "$st" | jsonfilter -e '@.jb_host.enabled') active=$(echo "$st" | jsonfilter -e '@.jb_host.active') mode=$(echo "$st" | jsonfilter -e '@.jb_host.mode') payload_mode=$(echo "$st" | jsonfilter -e '@.jb_host.payload_mode')($(echo "$st" | jsonfilter -e '@.jb_host.payload_count') files,delay=$(echo "$st" | jsonfilter -e '@.jb_host.payload_delay_ms')ms) http=$(echo "$st" | jsonfilter -e '@.jb_host.http_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.http_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.http_packets')) https=$(echo "$st" | jsonfilter -e '@.jb_host.https_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.https_port'),pkts=$(echo "$st" | jsonfilter -e '@.jb_host.https_packets')) dns=$(echo "$st" | jsonfilter -e '@.jb_host.dns_running')(:$(echo "$st" | jsonfilter -e '@.jb_host.dns_port')) cert=$(echo "$st" | jsonfilter -e '@.jb_host.cert_valid') root=$(echo "$st" | jsonfilter -e '@.jb_host.root') payload_dir=$(echo "$st" | jsonfilter -e '@.jb_host.payload_dir')"
 	echo "OpenClash: installed=$(echo "$st" | jsonfilter -e '@.integrations.openclash.installed') running=$(echo "$st" | jsonfilter -e '@.integrations.openclash.running') health=$(echo "$st" | jsonfilter -e '@.integrations.openclash.health') core=$(echo "$st" | jsonfilter -e '@.integrations.openclash.core')($(echo "$st" | jsonfilter -e '@.integrations.openclash.rss_mb')MiB) mode=$(echo "$st" | jsonfilter -e '@.integrations.openclash.en_mode')/$(echo "$st" | jsonfilter -e '@.integrations.openclash.proxy_mode') ipv6=$(echo "$st" | jsonfilter -e '@.integrations.openclash.ipv6_enable')(m=$(echo "$st" | jsonfilter -e '@.integrations.openclash.ipv6_mode')) dns_coop=$(echo "$st" | jsonfilter -e '@.integrations.openclash.dns_coop') bypassed=${oc_byp:-none} proxied=${oc_prx:-none}"
 	echo "SSR Plus+: installed=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.installed') running=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.running') mode=$(echo "$st" | jsonfilter -e '@.integrations.ssrplus.lan_mode')"
 	echo "QCA ECM:   running=$(echo "$st" | jsonfilter -e '@.integrations.qca_ecm.running')"
@@ -2041,6 +2275,10 @@ Usage: ps5block <command>
   payload <MAC|IP> <file>         send a homebrew payload to loader port
   payloads                        list uploaded payloads waiting to be sent (JSON)
   payload-check <MAC|IP>          check if the console's loader port is open (JSON)
+  jb-payload-list                 list router autoload directory payloads (JSON)
+  jb-payload-save <filename>      save uploaded payload into router autoload directory
+  jb-payload-delete <filename>    delete a payload from router autoload directory
+  jb-payload-send <MAC|IP> <file> send a payload from router autoload directory to PS5
   stop                            remove runtime rules and fw4 persistence
   teardown                        remove everything (rules, dnsmasq entries, cron)
 EOF
@@ -2063,6 +2301,10 @@ case "$cmd" in
 	payloads)      payloads_json ;;
 	payload-check) payload_check_json "$1" ;;
 	payload-dir)   payload_prepare && echo "$PAYLOAD_DIR" ;;
+	jb-payload-list)   jb_payload_list_json ;;
+	jb-payload-save)   with_lock jb_payload_save "$1" ;;
+	jb-payload-delete) with_lock jb_payload_delete "$1" ;;
+	jb-payload-send)   with_lock jb_payload_send "$1" "$2" ;;
 	status)        status_text ;;
 	status-json)   status_json ;;
 	detect)        detect_consoles | awk 'BEGIN { print "MAC               IP               HOSTNAME             BY       ONLINE  REPEATER" }

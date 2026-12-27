@@ -181,6 +181,43 @@ async function main() {
     }
     const delayRaw = params.get('autoloaddelay') || params.get('plddelay') || '';
     const delayMatch = /^(\d+)$/.exec(delayRaw);
+
+    // Check router payload directory mode (available on router jb-host; gracefully skipped on static previews)
+    if (!params.get('autoload')) {
+      const routerCfg = await new Promise((resolve) => {
+        let done = false;
+        const finish = (v) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(v);
+        };
+        const timer = setTimeout(() => finish(null), 1500);
+        try {
+          fetch('/payloads/list?_=' + Date.now(), { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => finish(d))
+            .catch(() => finish(null));
+        } catch (e) {
+          finish(null);
+        }
+      });
+      if (routerCfg && routerCfg.mode === 'router_dir') {
+        const list = Array.isArray(routerCfg.payloads) ? routerCfg.payloads : [];
+        const navDelay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 2000;
+        const injectTarget = list.length > 0 ? (routerCfg.inject_url || '/inject.html#auto') : '/inject.html';
+        logger.info('');
+        logger.info(`=== Jailbreak complete - Router Autoload mode (${list.length} payload(s)) ===`);
+        list.forEach((p, idx) => logger.info(`  ${idx + 1}. ${p.name} (${p.size} B)`));
+        if (!list.length) {
+          logger.info(`Router payload folder (${routerCfg.dir || '/etc/ps5block/payloads'}) is empty.`);
+        }
+        set_status(list.length ? `Router Autoload (${list.length})...` : 'Router payload dir empty');
+        setTimeout(() => { try { window.location.href = injectTarget; } catch (e) {} }, navDelay);
+        return;
+      }
+    }
+
     const delay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 3000;
     // HA serves the supplied unified autoloader over the local LAN. No
     // installer-created PS5 file or external download is required.

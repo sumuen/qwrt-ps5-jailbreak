@@ -544,6 +544,60 @@ NEW_ZH = {
     "Show wireless repeater options": "显示无线中继兼容选项",
     "Enable extra options for consoles connected behind a wireless repeater that rewrites MAC addresses.":
         "开启后显示无线中继应急屏蔽与中继 MAC 选项（仅主机接在改写 MAC 的无线中继下时需要）。",
+
+    # v2.2.0 Router autoload payload directory strings
+    "Router payload folder (HTTP auto-inject)": "路由器载荷目录（HTTP 自动直推）",
+    "Built-in PS5 loader (default)": "内置 PS5 加载器（默认）",
+    'Router payload folder (%s) is empty. Upload .elf/.bin files in "Send Payload" or copy them to this directory.':
+        "路由器载荷目录（%s）为空。请在「推送载荷」上传 .elf/.bin 文件，或直接拷入该目录。",
+    "Autoload": "自动载荷",
+    "%d payload(s)": "%d 个载荷",
+    "Filename can only contain letters, digits, or . _ + - (no spaces or paths).":
+        "文件名仅支持字母、数字及 . _ + -（不能含空格或路径）。",
+    "Payload filename must end with .elf or .bin (for example 10-kstuff.elf).":
+        "载荷文件名必须以 .elf 或 .bin 结尾（例如 10-kstuff.elf）。",
+    "Saved %s (%s) to router payload folder.": "已保存 %s（%s）到路由器载荷目录。",
+    "Saving payload failed: %s": "保存载荷失败：%s",
+    "Delete %s from the router payload folder?": "确定从路由器载荷目录删除 %s 吗？",
+    "Deleted %s from router payload folder.": "已从路由器载荷目录删除 %s。",
+    "Deleting payload failed: %s": "删除载荷失败：%s",
+    "Sent %s from router library to %s.": "已从路由器载荷库推送 %s 到 %s。",
+    "Router Autoload Payload Folder": "路由器自动推送载荷库",
+    "Router folder active": "目录直推已启用",
+    "Standby (using PS5 loader)": "待命（当前走 PS5 内置加载）",
+    "Files here are served in natural filename order (for example 10-kstuff.elf, 20-ps5upload.elf) over HTTP right after jailbreak, with a %ss cooldown after each confirmed download. Updates take effect immediately without restarting.":
+        "越狱成功后会按文件名自然顺序（例如 10-kstuff.elf、20-ps5upload.elf）经 HTTP 自动逐个注入，每次确认下载后冷却 %s 秒。增删文件实时生效，无需重启服务。",
+    "Folder: ": "目录：",
+    "Cooldown: %ss": "冷却：%s 秒",
+    "Open Inject Page": "打开自动注入页",
+    "Enable in Settings": "前往设置启用",
+    "Save as (optional)": "保存文件名（可选）",
+    "e.g. 10-kstuff.elf": "例如 10-kstuff.elf",
+    "Upload to Router Folder": "上传到路由器目录",
+    "Filename": "文件名",
+    "Size": "大小",
+    "Served": "下载回执",
+    "Actions": "操作",
+    "No .elf or .bin files in this folder yet. Upload files above or copy them via SCP.":
+        "目录内暂无 .elf / .bin 载荷。可直接点上方上传，或通过 SCP 拷入。",
+    "%d time(s) · %s": "%d 次 · %s",
+    "Never": "未下载",
+    "Push to PS5": "立即推送",
+    "Delete": "删除",
+    "Post-jailbreak autoload": "越狱后自动载荷",
+    "Router folder": "路由器目录直推",
+    "Folder empty": "目录为空",
+    "Built-in loader": "内置加载器",
+    "Mode: %s · Files: %d · Cooldown: %d ms": "模式：%s · 载荷数：%d · 冷却：%d ms",
+    "Post-jailbreak payload loading": "越狱后载荷加载方式",
+    "Built-in PS5 loader uses the console's own autoload/pldmgr flow. Router payload folder automatically injects .elf/.bin files stored on this router in natural filename order after jailbreak.":
+        "「内置 PS5 加载器」沿用 PS5 自带 autoload/pldmgr 流程；「路由器载荷目录」会在越狱后按文件名自然顺序自动逐个注入路由器目录内的 .elf/.bin 载荷。",
+    "Router payload folder": "路由器载荷目录",
+    "Directory on router storage (or USB/SMB mount) holding .elf/.bin payloads. Changes take effect immediately without restarting services.":
+        "路由器本机（或 U 盘 / 存储挂载点）存放 .elf/.bin 载荷的目录，增删文件实时生效无需重启。",
+    "Cooldown between payloads (ms)": "载荷间冷却间隔（毫秒）",
+    "Wait time after each payload finishes downloading before sending the next one (recommended 15000–25000 ms so kstuff finishes patching without freezing the PS5).":
+        "每个载荷下载确认后的等待时间，再发送下一个（建议 15000–25000 毫秒，给 kstuff 留足打补丁时间防死机）。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

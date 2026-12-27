@@ -20,6 +20,9 @@ var callConsole = rpc.declare({ object: 'ps5block', method: 'console', params: [
 var callPayloadPrepare = rpc.declare({ object: 'ps5block', method: 'payload_prepare', expect: { '': {} } });
 var callPayloadSend = rpc.declare({ object: 'ps5block', method: 'payload', params: [ 'target', 'name' ], expect: { '': {} } });
 var callPayloadCheck = rpc.declare({ object: 'ps5block', method: 'payload_check', params: [ 'target' ], expect: { '': {} } });
+var callJbPayloadSave = rpc.declare({ object: 'ps5block', method: 'jb_payload_save', params: [ 'name' ], expect: { '': {} } });
+var callJbPayloadDelete = rpc.declare({ object: 'ps5block', method: 'jb_payload_delete', params: [ 'name' ], expect: { '': {} } });
+var callJbPayloadSend = rpc.declare({ object: 'ps5block', method: 'jb_payload_send', params: [ 'target', 'name' ], expect: { '': {} } });
 
 var PAYLOAD_PATH = '/tmp/ps5block-payload/upload.bin';
 
@@ -109,6 +112,32 @@ function jbModeLabel(m) {
 	return _('Auto-detect firmware (ElNino + Relapse)');
 }
 
+function jbPayloadModeLabel(pm) {
+	if (pm === 'router_dir') return _('Router payload folder (HTTP auto-inject)');
+	return _('Built-in PS5 loader (default)');
+}
+
+function normalizePayloadFilename(customInput, uploadedName) {
+	var raw = String(customInput || '').trim();
+	var fallback = String(uploadedName || '').trim().replace(/^.*[\\/]/, '');
+	var extMatch = fallback.match(/\.(elf|ELF|bin|BIN)$/);
+	var ext = extMatch ? extMatch[0] : '';
+
+	if (raw) {
+		raw = raw.replace(/^.*[\\/]/, '');
+		if (!/\.(elf|ELF|bin|BIN)$/.test(raw) && ext)
+			raw += ext;
+	} else {
+		raw = fallback.replace(/\s+/g, '_').replace(/[^A-Za-z0-9._+-]/g, '');
+	}
+
+	if (!raw || raw.charAt(0) === '.' || raw.indexOf('..') !== -1)
+		return '';
+	if (!/^[A-Za-z0-9._+-]+\.(elf|ELF|bin|BIN)$/.test(raw))
+		return '';
+	return raw;
+}
+
 function ocModeLabel(m) {
 	if (!m) return '-';
 	var map = {
@@ -176,6 +205,8 @@ function warningText(code) {
 		return _('Jailbreak static files directory %s is missing index.html. Check the path in Settings.').format(arg1);
 	case 'jb_host_not_running':
 		return _('One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Diagnostics.');
+	case 'jb_payload_dir_empty':
+		return _('Router payload folder (%s) is empty. Upload .elf/.bin files in "Send Payload" or copy them to this directory.').format(arg1 || '/etc/ps5block/payloads');
 	default:
 		return code;
 	}
@@ -215,6 +246,7 @@ return view.extend({
 	activeTab: 'overview',
 	payloadTarget: '',
 	customIp: '',
+	routerUploadName: '',
 
 	load: function() {
 		try {
@@ -294,6 +326,72 @@ return view.extend({
 		});
 	},
 
+	saveRouterPayload: function(customInput) {
+		var self = this;
+		var trimmed = String(customInput || '').trim();
+		if (trimmed) {
+			if (trimmed.charAt(0) === '.' || trimmed.indexOf('..') !== -1 || !/^[A-Za-z0-9._+-]+$/.test(trimmed)) {
+				ui.addNotification(null, E('p', [ _('Filename can only contain letters, digits, or . _ + - (no spaces or paths).') ]), 'warning');
+				return Promise.resolve();
+			}
+		}
+		return callPayloadPrepare().then(function() {
+			return ui.uploadFile(PAYLOAD_PATH);
+		}).then(function(uploadMeta) {
+			var size = (uploadMeta && uploadMeta.size) || 0;
+			var targetName = normalizePayloadFilename(trimmed, uploadMeta && uploadMeta.name);
+			if (!targetName) {
+				ui.addNotification(null, E('p', [ _('Payload filename must end with .elf or .bin (for example 10-kstuff.elf).') ]), 'warning');
+				return;
+			}
+			return callJbPayloadSave(targetName).then(function(saveReply) {
+				if (saveReply && saveReply.result === 0) {
+					self.routerUploadName = '';
+					ui.addNotification(null, E('p', [ _('Saved %s (%s) to router payload folder.').format(targetName, fmtBytes(size)) ]), 'info');
+					return self.updateStatus(true);
+				}
+				ui.addNotification(null, E('p', [ _('Saving payload failed: %s').format((saveReply && (saveReply.error || saveReply.result)) || '?') ]), 'danger');
+			});
+		}).catch(function(e) {
+			var msg = String((e && e.message) || e || '');
+			if (!/cancel/i.test(msg))
+				ui.addNotification(null, E('p', [ _('Payload upload failed: %s').format(msg) ]), 'danger');
+		});
+	},
+
+	sendRouterPayload: function(target, label, filename, port) {
+		if (!target) {
+			ui.addNotification(null, E('p', [ _('Select a PS5 or enter its IP address first.') ]), 'warning');
+			return Promise.resolve();
+		}
+		port = port || 9021;
+		label = label || target;
+		return callJbPayloadSend(target, filename).then(function(sendReply) {
+			var st = sendReply && sendReply.status;
+			if (st === 'sent' || (sendReply && sendReply.result === 0))
+				ui.addNotification(null, E('p', [ _('Sent %s from router library to %s.').format(filename, label) ]), 'info');
+			else if (st === 'closed')
+				ui.addNotification(null, E('p', [ _('Port %d on %s is not listening; nothing was sent. Start the payload loader on your PS5 first.').format(port, target) ]), 'warning');
+			else if (st === 'no_ip')
+				ui.addNotification(null, E('p', [ _('No IP address found for this PS5; make sure it is powered on and connected.') ]), 'warning');
+			else
+				ui.addNotification(null, E('p', [ _('Sending payload failed: %s').format((sendReply && (sendReply.error || sendReply.result)) || '?') ]), 'danger');
+		});
+	},
+
+	deleteRouterPayload: function(filename) {
+		var self = this;
+		if (!window.confirm(_('Delete %s from the router payload folder?').format(filename)))
+			return Promise.resolve();
+		return callJbPayloadDelete(filename).then(function(delReply) {
+			if (delReply && delReply.result === 0) {
+				ui.addNotification(null, E('p', [ _('Deleted %s from router payload folder.').format(filename) ]), 'info');
+				return self.updateStatus(true);
+			}
+			ui.addNotification(null, E('p', [ _('Deleting payload failed: %s').format((delReply && (delReply.error || delReply.result)) || '?') ]), 'danger');
+		});
+	},
+
 	consoleAction: function(mac, ip, action, name) {
 		return callConsole(mac || '', ip || '', action, name || '').then(function(res) {
 			if (res && res.result !== 0) {
@@ -345,6 +443,10 @@ return view.extend({
 			pill(blkPillKind, _('Update protection'), blkPillText),
 			pill('info', _('Firmware entry'), jbModeLabel(jb.mode))
 		];
+		if (jb.payload_mode === 'router_dir') {
+			var plCount = jb.payload_count || 0;
+			pills.push(pill(plCount > 0 ? 'ok' : 'warn', _('Autoload'), _('%d payload(s)').format(plCount)));
+		}
 		if (st.enabled && !global && R.active)
 			pills.push(pill('warn', _('Repeater shield'), _('Active')));
 
@@ -631,30 +733,136 @@ return view.extend({
 			return ip;
 		}
 
-		return E('div', { 'class': 'ps5jb-card' }, [
-			E('h3', { 'style': 'margin-top:0' }, _('Send Payload to PS5')),
-			E('p', { 'style': 'opacity:.85;margin-top:4px' },
-				_('Upload an .elf or .bin payload from your phone or computer and push it directly to your PS5 over port %d. Temporary files are removed from the router right after sending.').format(port)),
-			E('div', { 'class': 'ps5jb-field-row' }, [
-				E('label', {}, E('strong', {}, _('Target PS5'))),
-				selectEl,
-				customInput,
-				E('span', { 'class': 'ps5jb-meta' }, _('Port: %d').format(port))
+		var jb = st.jb_host || {};
+		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
+		var jbHttpPort = jb.http_port || 18080;
+		var injectUrl = 'http://' + jbLanIp + ':' + jbHttpPort + '/inject.html';
+		var payloadDir = jb.payload_dir || '/etc/ps5block/payloads';
+		var delayMs = (jb.payload_delay_ms !== undefined) ? Number(jb.payload_delay_ms) : 20000;
+		var delaySec = (delayMs / 1000).toFixed(1);
+		var routerPayloads = jb.autoload_payloads || [];
+		var routerModeOn = jb.payload_mode === 'router_dir';
+
+		var uploadNameInput = E('input', {
+			'id': 'ps5jb-router-upload-name',
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'placeholder': _('e.g. 10-kstuff.elf'),
+			'value': self.routerUploadName || '',
+			'input': function(ev) { self.routerUploadName = ev.target.value; }
+		});
+
+		var libTable = E('table', { 'class': 'table' }, [
+			E('tr', { 'class': 'tr table-titles' }, [
+				E('th', { 'class': 'th', 'style': 'width:6%' }, '#'),
+				E('th', { 'class': 'th' }, _('Filename')),
+				E('th', { 'class': 'th', 'style': 'width:14%' }, _('Size')),
+				E('th', { 'class': 'th', 'style': 'width:24%' }, _('Served')),
+				E('th', { 'class': 'th', 'style': 'width:22%' }, _('Actions'))
+			])
+		]);
+
+		if (!routerPayloads.length) {
+			libTable.appendChild(E('tr', { 'class': 'tr placeholder' }, E('td', { 'class': 'td', 'colspan': 5 },
+				E('em', {}, _('No .elf or .bin files in this folder yet. Upload files above or copy them via SCP.')))));
+		} else {
+			routerPayloads.forEach(function(item, idx) {
+				var servedLabel = item.served
+					? _('%d time(s) · %s').format(item.served, fmtTime(item.last_served))
+					: _('Never');
+				libTable.appendChild(E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td' }, String(idx + 1)),
+					E('td', { 'class': 'td' }, E('code', {}, item.name)),
+					E('td', { 'class': 'td' }, fmtBytes(item.size)),
+					E('td', { 'class': 'td' }, servedLabel),
+					E('td', { 'class': 'td' }, E('div', { 'class': 'ps5jb-console-btns' }, [
+						E('button', {
+							'class': 'cbi-button cbi-button-action',
+							'click': ui.createHandlerFn(self, function() {
+								var ip = getTarget();
+								return self.sendRouterPayload(ip, getLabel(ip), item.name, port);
+							})
+						}, _('Push to PS5')),
+						E('button', {
+							'class': 'cbi-button cbi-button-negative',
+							'click': ui.createHandlerFn(self, 'deleteRouterPayload', item.name)
+						}, _('Delete'))
+					]))
+				]));
+			});
+		}
+
+		var libActions = [
+			E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': ui.createHandlerFn(self, function() {
+					var el = document.getElementById('ps5jb-router-upload-name');
+					return self.saveRouterPayload(el ? el.value : self.routerUploadName);
+				})
+			}, _('Upload to Router Folder'))
+		];
+		if (jb.http_running) {
+			libActions.push(E('a', {
+				'class': 'cbi-button cbi-button-action',
+				'href': injectUrl,
+				'target': '_blank',
+				'rel': 'noopener'
+			}, _('Open Inject Page')));
+		}
+		if (!routerModeOn) {
+			libActions.push(E('button', {
+				'class': 'cbi-button',
+				'click': function(ev) {
+					ev.preventDefault();
+					self.switchTab('settings');
+				}
+			}, _('Enable in Settings')));
+		}
+
+		return E('div', {}, [
+			E('div', { 'class': 'ps5jb-card' }, [
+				E('h3', { 'style': 'margin-top:0' }, _('Send Payload to PS5')),
+				E('p', { 'style': 'opacity:.85;margin-top:4px' },
+					_('Upload an .elf or .bin payload from your phone or computer and push it directly to your PS5 over port %d. Temporary files are removed from the router right after sending.').format(port)),
+				E('div', { 'class': 'ps5jb-field-row' }, [
+					E('label', {}, E('strong', {}, _('Target PS5'))),
+					selectEl,
+					customInput,
+					E('span', { 'class': 'ps5jb-meta' }, _('Port: %d').format(port))
+				]),
+				E('div', { 'class': 'ps5jb-actions' }, [
+					E('button', {
+						'class': 'cbi-button cbi-button-apply',
+						'click': ui.createHandlerFn(this, function() {
+							var ip = getTarget();
+							return self.sendPayload(ip, getLabel(ip), port);
+						})
+					}, _('Upload & Send Payload')),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'click': ui.createHandlerFn(this, function() {
+							return self.checkPort(getTarget());
+						})
+					}, _('Check Port'))
+				])
 			]),
-			E('div', { 'class': 'ps5jb-actions' }, [
-				E('button', {
-					'class': 'cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, function() {
-						var ip = getTarget();
-						return self.sendPayload(ip, getLabel(ip), port);
-					})
-				}, _('Upload & Send Payload')),
-				E('button', {
-					'class': 'cbi-button cbi-button-action',
-					'click': ui.createHandlerFn(this, function() {
-						return self.checkPort(getTarget());
-					})
-				}, _('Check Port'))
+			E('div', { 'class': 'ps5jb-card' }, [
+				E('div', { 'class': 'ps5jb-hero-top' }, [
+					E('h3', { 'style': 'margin:0' }, _('Router Autoload Payload Folder')),
+					routerModeOn ? badge('ok', _('Router folder active')) : badge('off', _('Standby (using PS5 loader)'))
+				]),
+				E('p', { 'style': 'opacity:.85;margin-top:8px' },
+					_('Files here are served in natural filename order (for example 10-kstuff.elf, 20-ps5upload.elf) over HTTP right after jailbreak, with a %ss cooldown after each confirmed download. Updates take effect immediately without restarting.').format(delaySec)),
+				E('div', { 'class': 'ps5jb-console-meta', 'style': 'margin-bottom:8px' }, [
+					E('span', {}, [ _('Folder: '), E('code', {}, payloadDir) ]),
+					E('span', {}, _('Cooldown: %ss').format(delaySec))
+				]),
+				E('div', { 'class': 'ps5jb-field-row' }, [
+					E('label', { 'for': 'ps5jb-router-upload-name' }, E('strong', {}, _('Save as (optional)'))),
+					uploadNameInput
+				]),
+				E('div', { 'class': 'ps5jb-actions', 'style': 'margin-bottom:12px' }, libActions),
+				E('div', { 'class': 'ps5jb-table-wrap' }, [ libTable ])
 			])
 		]);
 	},
@@ -702,6 +910,22 @@ return view.extend({
 			statusRow(_('Static assets'), jb.root_ready ? badge('ok', _('Ready')) : badge('bad', _('Missing')), [
 				E('div', {}, E('code', {}, jb.root || '/usr/share/ps5block/jb-host/www'))
 			]),
+			statusRow(
+				_('Post-jailbreak autoload'),
+				jb.payload_mode === 'router_dir'
+					? ((jb.payload_count || 0) > 0 ? badge('ok', _('Router folder')) : badge('warn', _('Folder empty')))
+					: badge('info', _('Built-in loader')),
+				[
+					E('div', {}, _('Mode: %s · Files: %d · Cooldown: %d ms').format(
+						jbPayloadModeLabel(jb.payload_mode),
+						jb.payload_count || 0,
+						jb.payload_delay_ms !== undefined ? jb.payload_delay_ms : 20000
+					)),
+					E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
+						_('Folder: '), E('code', {}, jb.payload_dir || '/etc/ps5block/payloads')
+					])
+				]
+			),
 			statusRow(_('Self-signed TLS'), jb.cert_valid ? badge('ok', _('Valid')) : badge(jb.enabled ? 'warn' : 'off', _('Not generated')), [
 				E('div', {}, [
 					E('code', {}, jb.cert_file || '/etc/ps5block/jb-host.crt'),
@@ -942,7 +1166,7 @@ return view.extend({
 		return E('div', {}, out);
 	},
 
-	updateStatus: function() {
+	updateStatus: function(forceRefresh) {
 		var self = this;
 		return callStatus().then(function(st) {
 			var h = document.getElementById('ps5jb-hero');
@@ -950,7 +1174,10 @@ return view.extend({
 			var ov = document.getElementById('ps5jb-overview-live');
 			if (ov) dom.content(ov, self.renderOverviewLive(st));
 			var pl = document.getElementById('ps5jb-payload-live');
-			if (pl) dom.content(pl, self.renderPayloadLive(st));
+			var activeEl = document.activeElement;
+			var editingPayload = !forceRefresh && pl && activeEl && pl.contains(activeEl) &&
+				(activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT');
+			if (pl && !editingPayload) dom.content(pl, self.renderPayloadLive(st));
 			var dg = document.getElementById('ps5jb-diag-live');
 			if (dg) dom.content(dg, self.renderDiagnosticsLive(st));
 		});
@@ -980,6 +1207,25 @@ return view.extend({
 		o.value('elnino', _('ElNino only (14.00–14.42)'));
 		o.value('relapse', _('Relapse only (≤ 13.60)'));
 		o.default = 'auto';
+
+		o = s.taboption('jb_host', form.ListValue, 'jb_payload_mode', _('Post-jailbreak payload loading'),
+			_('Built-in PS5 loader uses the console\'s own autoload/pldmgr flow. Router payload folder automatically injects .elf/.bin files stored on this router in natural filename order after jailbreak.'));
+		o.value('pldmgr', _('Built-in PS5 loader (default)'));
+		o.value('router_dir', _('Router payload folder (HTTP auto-inject)'));
+		o.default = 'pldmgr';
+
+		o = s.taboption('jb_host', form.Value, 'jb_payload_dir', _('Router payload folder'),
+			_('Directory on router storage (or USB/SMB mount) holding .elf/.bin payloads. Changes take effect immediately without restarting services.'));
+		o.placeholder = '/etc/ps5block/payloads';
+		o.default = '/etc/ps5block/payloads';
+		o.depends('jb_payload_mode', 'router_dir');
+
+		o = s.taboption('jb_host', form.Value, 'jb_payload_delay_ms', _('Cooldown between payloads (ms)'),
+			_('Wait time after each payload finishes downloading before sending the next one (recommended 15000–25000 ms so kstuff finishes patching without freezing the PS5).'));
+		o.datatype = 'range(0,60000)';
+		o.placeholder = '20000';
+		o.default = '20000';
+		o.depends('jb_payload_mode', 'router_dir');
 
 		o = s.taboption('jb_host', form.Value, 'jb_host_http_port', _('HTTP port'),
 			_('Local HTTP port serving jailbreak pages (avoids LuCI port 80).'));

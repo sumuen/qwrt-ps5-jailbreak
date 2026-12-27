@@ -9,7 +9,7 @@ ok() { json_init; json_add_int result "${1:-0}"; [ -n "$2" ] && json_add_string 
 
 case "$1" in
 list)
-	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" } }'
+	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" } }'
 	;;
 call)
 	case "$2" in
@@ -89,6 +89,32 @@ call)
 		json_load "$input"
 		json_get_var target target; json_get_var name name
 		err="$(/usr/sbin/ps5block payload "$target" "$name" 2>&1 >/dev/null)"; rc=$?
+		case "$rc" in 0) st=sent ;; 3) st=no_ip ;; 4) st=closed ;; *) st=failed ;; esac
+		json_init; json_add_int result "$rc"; json_add_string status "$st"
+		[ -n "$err" ] && json_add_string error "$err"; json_dump
+		;;
+	jb_payloads)
+		/usr/sbin/ps5block jb-payload-list
+		;;
+	jb_payload_save)
+		read -r input
+		json_load "$input"
+		json_get_var name name
+		err="$(/usr/sbin/ps5block jb-payload-save "$name" 2>&1 >/dev/null)"
+		ok $? "$err"
+		;;
+	jb_payload_delete)
+		read -r input
+		json_load "$input"
+		json_get_var name name
+		err="$(/usr/sbin/ps5block jb-payload-delete "$name" 2>&1 >/dev/null)"
+		ok $? "$err"
+		;;
+	jb_payload_send)
+		read -r input
+		json_load "$input"
+		json_get_var target target; json_get_var name name
+		err="$(/usr/sbin/ps5block jb-payload-send "$target" "$name" 2>&1 >/dev/null)"; rc=$?
 		case "$rc" in 0) st=sent ;; 3) st=no_ip ;; 4) st=closed ;; *) st=failed ;; esac
 		json_init; json_add_int result "$rc"; json_add_string status "$st"
 		[ -n "$err" ] && json_add_string error "$err"; json_dump

@@ -33,17 +33,19 @@ jobs:
           node --check jb-host/www/elnino/src/main.js
           python3 - <<'PY'
           import re, subprocess, tempfile
-          html = open("jb-host/www/index.html", encoding="utf-8").read()
-          assert "gradient" not in html.lower(), "CSS gradient found in jb-host/www/index.html"
+          for html_path in ("jb-host/www/index.html", "jb-host/www/inject.html"):
+              html = open(html_path, encoding="utf-8").read()
+              assert "gradient" not in html.lower(), f"CSS gradient found in {html_path}"
+              for sc in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
+                  with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                      tf.write(sc)
+                      name = tf.name
+                  subprocess.run(["node", "--check", name], check=True)
           luci_js = open("src/www/luci-static/resources/view/ps5block/main.js", encoding="utf-8").read()
           assert "gradient" not in luci_js.lower(), "CSS gradient found in main.js"
-          for sc in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
-              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
-                  tf.write(sc)
-                  name = tf.name
-              subprocess.run(["node", "--check", name], check=True)
-          print("index.html script & zero-gradient check passed.")
+          print("index.html + inject.html script & zero-gradient check passed.")
           PY
+          python3 -m unittest discover -s tests -v
           for jf in \
             src/usr/share/rpcd/acl.d/luci-app-ps5block.json \
             src/usr/share/luci/menu.d/luci-app-ps5block.json \
@@ -70,6 +72,7 @@ jobs:
           for must in (
               "./usr/sbin/ps5block",
               "./usr/share/ps5block/jb-host/www/index.html",
+              "./usr/share/ps5block/jb-host/www/inject.html",
               "./usr/share/ps5block/jb-host/www/relapse/payloads/pldmgr.elf",
               "./usr/share/ps5block/jb-host/www/elnino/payloads/autoload.elf",
           ):

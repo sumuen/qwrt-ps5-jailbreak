@@ -19,7 +19,8 @@ Install on your router and jailbreak your PS5 with no PC and no internet.
 
 - **3-Layer Update Blocking**: DNS + DoT/DoH + IPv4/IPv6 Sony CDN blocking with IP mode for wireless repeaters, OpenClash coexistence, and QCA ECM offload flushing.
 - **Offline Router Jailbreak**: Open **User's Guide** on your PS5 to jailbreak directly from the router — supports **FW `≤ 13.60` (Relapse)** and **FW `14.00–14.42` (ElNino)**.
-- **Auto Payload Manager Handoff**: Automatically launches bundled **`Payload Manager v0.6.6`** (or `autoload.elf` on 14.xx) to run your console's autoload list.
+- **Auto Payload Manager Handoff (Default)**: Automatically launches bundled **`Payload Manager v0.6.6`** (or `autoload.elf` on 14.xx) to run your console's autoload list.
+- **Router Payload Folder Mode (Optional)**: Switch post-jailbreak loading to the router's `/etc/ps5block/payloads/` folder (upload via LuCI or SCP, e.g. `10-kstuff.elf`, `20-ps5upload.elf`). Payloads auto-inject in natural order over HTTP with confirmed download receipts and cooldown protection — no USB stick and no restarts needed.
 - **Native PS5 Bilingual UI + Anti-Relaunch Guard**: Chinese-first with one-press **`△`** English toggle, full DualSense navigation, and automatic protection against accidental relaunch.
 
 ## Install & Use

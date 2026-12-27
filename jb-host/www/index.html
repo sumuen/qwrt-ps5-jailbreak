@@ -115,6 +115,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       <span class="pill fw-pill" id="pill-fw">检测固件中…</span>
       <span class="pill state-idle" id="pill-state"><span class="dot"></span><span id="pill-state-text">未越狱 · 待启动</span></span>
       <span class="pill" id="pill-offline">QWRT 离线托管</span>
+      <span class="pill fw-pill" id="pill-autoload" hidden>路由器直推</span>
       <button type="button" class="lang-btn" id="btn-lang" title="切换语言 / Switch Language">△ 中文 / EN</button>
     </div>
   </header>
@@ -199,6 +200,20 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       </div>
       <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-autoload">重载 14.xx 加载器</span></div>
     </a>
+
+    <a class="tile" id="btn-router-inject" href="/inject.html" hidden>
+      <div>
+        <div class="tile-head">
+          <span class="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/><path d="M17 15l3 2-3 2"/></svg>
+          </span>
+          <span class="tile-tag" id="tag-router-inject">路由器目录直推</span>
+        </div>
+        <h2 class="tile-title" id="title-router-inject">注入路由器载荷队列</h2>
+        <p class="tile-desc" id="desc-router-inject">按顺序从路由器载荷目录自动下发 .elf / .bin 至 elfldr (:9021)，含下载回执与防死机冷却。</p>
+      </div>
+      <div class="tile-action"><span class="btn-glyph">×</span><span class="act-label" id="act-router-inject">打开直推队列</span></div>
+    </a>
   </section>
 
   <div class="note" id="hint">
@@ -216,7 +231,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       <span class="legend-item"><span class="keycap">△</span><span id="l-tri">切换中 / 英</span></span>
       <span class="legend-item"><span class="keycap">PS</span><span id="l-ps">回到主界面</span></span>
     </div>
-    <div class="meta" id="footer-meta">QWRT PS5 越狱 · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6</div>
+    <div class="meta" id="footer-meta">QWRT PS5 越狱 · luci-app-ps5block 2.2 · HA-Elnino 0.5.2 + Payload Manager v0.6.6</div>
   </div>
 </footer>
 
@@ -229,6 +244,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   var fw = m ? m[1] : "";
   var fw14 = ["14.00","14.10","14.20","14.22","14.23","14.40","14.42"];
   var isActive = false;
+  var routerAutoload = null;
 
   var I18N = {
     zh: {
@@ -264,6 +280,14 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       titleAutoload: "ElNino Autoload 直启",
       descAutoload: "仅对已越狱 14.xx 主机手动重载本地 Autoloader（无清单时自动回退 Payload Manager）。",
       actAutoload: "重载 14.xx 加载器",
+      tagRouterInject: function(n){ return "路由器直推 · " + n + " 个"; },
+      titleRouterInject: "注入路由器载荷队列",
+      descRouterInject: function(n, sec){ return "已配置 " + n + " 个载荷（冷却 " + sec + "s），越狱后无需 Payload Manager 自动按顺序注入。"; },
+      descRouterInjectEmpty: "路由器载荷目录当前为空，请在路由器后台「推送载荷」上传 .elf / .bin。",
+      actRouterInject: "打开直推队列",
+      pillAutoload: function(n){ return "目录直推 · " + n + " 个载荷"; },
+      descRelapseDir: function(n){ return "WebKit + Relapse 内核链，成功后自动进入路由器目录直推队列（共 " + n + " 个载荷）。"; },
+      descElninoDir: function(n){ return "ElNino 全链路越狱，成功后自动进入路由器目录直推队列（共 " + n + " 个载荷，免装 Payload Manager）。"; },
       tagLocked: "已锁定 · 推荐",
       tagRecPrefix: "FW ",
       tagRecSuffix: " · 推荐",
@@ -286,7 +310,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       lCircle: "取消 / 返回",
       lTri: "切换中 / 英",
       lPs: "回到主界面",
-      footerMeta: "QWRT PS5 越狱 · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
+      footerMeta: "QWRT PS5 越狱 · luci-app-ps5block 2.2 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
     },
     en: {
       htmlLang: "en",
@@ -321,6 +345,14 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       titleAutoload: "ElNino Autoload",
       descAutoload: "Manually re-trigger local Autoloader on an already jailbroken 14.xx PS5.",
       actAutoload: "Reload 14.xx Loader",
+      tagRouterInject: function(n){ return "Router Queue · " + n; },
+      titleRouterInject: "Router Payload Autoload",
+      descRouterInject: function(n, sec){ return n + " payload(s) queued (" + sec + "s cooldown); auto-injects in order with no Payload Manager required."; },
+      descRouterInjectEmpty: "Router payload folder is empty. Upload .elf / .bin files in LuCI → Send Payload.",
+      actRouterInject: "Open Autoload Queue",
+      pillAutoload: function(n){ return "Router Autoload · " + n; },
+      descRelapseDir: function(n){ return "WebKit + Relapse chain, then auto-injects " + n + " payload(s) from the router directory."; },
+      descElninoDir: function(n){ return "ElNino 14.xx chain, then auto-injects " + n + " payload(s) from the router directory (no Payload Manager needed)."; },
       tagLocked: "Locked · Recommended",
       tagRecPrefix: "FW ",
       tagRecSuffix: " · Recommended",
@@ -343,7 +375,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       lCircle: "Cancel / Back",
       lTri: "ZH / EN",
       lPs: "Home Screen",
-      footerMeta: "QWRT PS5 Jailbreak · luci-app-ps5block 2.0 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
+      footerMeta: "QWRT PS5 Jailbreak · luci-app-ps5block 2.2 · HA-Elnino 0.5.2 + Payload Manager v0.6.6"
     }
   };
 
@@ -363,6 +395,8 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   var elPillFw = document.getElementById("pill-fw");
   var elPillState = document.getElementById("pill-state");
   var elPillStateText = document.getElementById("pill-state-text");
+  var elPillOffline = document.getElementById("pill-offline");
+  var elPillAutoload = document.getElementById("pill-autoload");
   var elBanner = document.getElementById("jb-active-banner");
   var elBannerText = document.getElementById("banner-text");
   var btnLang = document.getElementById("btn-lang");
@@ -372,6 +406,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   var bAu = document.getElementById("btn-autoload");
   var bRe = document.getElementById("btn-relapse");
   var bPm = document.getElementById("btn-pldmgr");
+  var bRouterInj = document.getElementById("btn-router-inject");
 
   var pldmgrUrl = new URL("/relapse/payloads/pldmgr.elf", window.location.origin).href;
   bPm.href = "http://127.0.0.1:9021/?uri=" + encodeURIComponent(pldmgrUrl);
@@ -423,6 +458,24 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
     setText("desc-autoload", t.descAutoload);
     setText("act-autoload", t.actAutoload);
 
+    if (routerAutoload) {
+      var rc = (routerAutoload.payloads || []).length;
+      var rsec = ((typeof routerAutoload.delay_ms === "number" ? routerAutoload.delay_ms : 20000) / 1000).toFixed(1);
+      setText("tag-router-inject", t.tagRouterInject(rc));
+      setText("title-router-inject", t.titleRouterInject);
+      setText("desc-router-inject", rc > 0 ? t.descRouterInject(rc, rsec) : t.descRouterInjectEmpty);
+      setText("act-router-inject", t.actRouterInject);
+      if (routerAutoload.mode === "router_dir") {
+        elPillAutoload.hidden = false;
+        elPillAutoload.textContent = t.pillAutoload(rc);
+        setText("desc-relapse", t.descRelapseDir(rc));
+        setText("desc-elnino", t.descElninoDir(rc));
+      } else {
+        elPillAutoload.hidden = true;
+      }
+      bRouterInj.hidden = !(routerAutoload.mode === "router_dir" || rc > 0);
+    }
+
     setText("hint", t.hint);
     setText("k-dpad", t.kDpad);
     setText("l-dpad", t.lDpad);
@@ -473,7 +526,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   btnLang.addEventListener("click", toggleLanguage);
 
   function visibleTiles() {
-    var all = [bOpenPm, bRe, bEl, bPm, bAu];
+    var all = [bOpenPm, bRe, bEl, bRouterInj, bPm, bAu];
     return all.filter(function(el) { return el && !el.hidden; });
   }
 
@@ -708,6 +761,17 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   }
 
   setInitialLayout();
+
+  try {
+    fetch("/payloads/list?_=" + Date.now(), { cache: "no-store" })
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(cfg) {
+        if (!cfg || !cfg.mode) return;
+        routerAutoload = cfg;
+        applyLanguage();
+      })
+      .catch(function() {});
+  } catch (e) {}
 
   if (fw || params.get("probe") === "1") {
     probePayloadManager(900).then(function(isRunning) {

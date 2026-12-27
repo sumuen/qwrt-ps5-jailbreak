@@ -3,7 +3,7 @@
 		"description": "Grant access to PS5 Update Block",
 		"read": {
 			"ubus": {
-				"ps5block": [ "status", "payloads", "payload_check" ],
+				"ps5block": [ "status", "payloads", "payload_check", "jb_payloads" ],
 				"network.interface": [ "dump" ]
 			},
 			"uci": [ "ps5block", "network" ]
@@ -14,7 +14,7 @@
 				"/tmp/ps5block-payload/*": [ "write" ]
 			},
 			"ubus": {
-				"ps5block": [ "apply", "refresh", "flush_offload", "toggle", "repeater_block", "jb_toggle", "jb_regen_cert", "console", "payload", "payload_prepare" ]
+				"ps5block": [ "apply", "refresh", "flush_offload", "toggle", "repeater_block", "jb_toggle", "jb_regen_cert", "console", "payload", "payload_prepare", "jb_payload_save", "jb_payload_delete", "jb_payload_send" ]
 			},
 			"uci": [ "ps5block" ]
 		}

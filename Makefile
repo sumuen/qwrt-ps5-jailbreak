@@ -9,7 +9,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ps5block
-PKG_VERSION:=2.1.0
+PKG_VERSION:=2.2.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
@@ -93,7 +93,7 @@ endef
 define Package/luci-app-ps5block/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-mkdir -p /etc/ps5block
+mkdir -p /etc/ps5block /etc/ps5block/payloads
 [ -f /etc/config/ps5block ] || cp /usr/share/ps5block/ps5block.default /etc/config/ps5block
 /etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
 /etc/init.d/ps5block enable >/dev/null 2>&1

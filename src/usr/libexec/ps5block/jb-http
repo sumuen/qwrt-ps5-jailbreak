@@ -1,13 +1,19 @@
 #!/bin/sh
-# ps5block 2.0-qwrt HTTP (:18080) fallback CGI handler for uhttpd -E
-# Static assets (/elnino/*, /relapse/*, /hb.js, /index.html) are served directly by uhttpd;
-# this handler serves connectivity checks (GET/POST) and User's Guide fallback paths.
+# ps5block 2.2-qwrt HTTP (:18080) CGI handler for uhttpd -E
+# Static assets (/elnino/*, /relapse/*, /hb.js, /index.html, /inject.html) are served directly by uhttpd;
+# this handler serves connectivity checks, User's Guide fallback paths, and the live router payload
+# autoload API (/payloads/list + /payloads/<name> with exact Content-Length and served receipt counter).
 
-ENV_FILE="/var/run/ps5block/jb-host.env"
+ENV_FILE="${PS5BLOCK_JB_ENV_FILE:-/var/run/ps5block/jb-host.env}"
 JB_ROOT="/usr/share/ps5block/jb-host/www"
 JB_MODE="auto"
+JB_PAYLOAD_MODE="pldmgr"
+JB_PAYLOAD_DIR="/etc/ps5block/payloads"
+JB_PAYLOAD_DELAY_MS="20000"
+JB_SERVED_DIR="/var/run/ps5block/served"
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 
+method="${REQUEST_METHOD:-GET}"
 uri="${REQUEST_URI:-/}"
 path="${uri%%\?*}"
 qs=""
@@ -20,7 +26,24 @@ send_text() {
 	printf 'Content-Type: text/plain; charset=utf-8\r\n'
 	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
 	printf '\r\n'
-	printf '%s' "$1"
+	[ "$method" = "HEAD" ] || printf '%s' "$1"
+}
+
+send_not_found() {
+	printf 'Status: 404 Not Found\r\n'
+	printf 'Content-Type: text/plain; charset=utf-8\r\n'
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf '\r\n'
+	[ "$method" = "HEAD" ] || printf '404 Not Found\n'
+}
+
+send_method_not_allowed() {
+	printf 'Status: 405 Method Not Allowed\r\n'
+	printf 'Allow: GET, HEAD\r\n'
+	printf 'Content-Type: text/plain; charset=utf-8\r\n'
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf '\r\n'
+	[ "$method" = "HEAD" ] || printf '405 Method Not Allowed\n'
 }
 
 send_redirect() {
@@ -29,10 +52,175 @@ send_redirect() {
 	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
 	printf 'Content-Type: text/plain; charset=utf-8\r\n'
 	printf '\r\n'
-	printf 'Redirecting to %s\n' "$1"
+	[ "$method" = "HEAD" ] || printf 'Redirecting to %s\n' "$1"
+}
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+valid_payload_name() {
+	case "$1" in
+		""|.*|*/*|*\\*|*..*|*" "*) return 1 ;;
+	esac
+	case "$1" in
+		*.elf|*.ELF|*.bin|*.BIN) ;;
+		*) return 1 ;;
+	esac
+	printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9._+-]+\.(elf|ELF|bin|BIN)$'
+}
+
+urldecode_segment() {
+	awk 'BEGIN {
+		s = ARGV[1]
+		out = ""
+		n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1)
+			if (c == "%") {
+				if (i + 2 > n) exit 2
+				hex = toupper(substr(s, i + 1, 2))
+				if (hex !~ /^[0-9A-F][0-9A-F]$/) exit 2
+				hi = index("0123456789ABCDEF", substr(hex, 1, 1)) - 1
+				lo = index("0123456789ABCDEF", substr(hex, 2, 1)) - 1
+				val = hi * 16 + lo
+				if (val == 0) exit 2
+				out = out sprintf("%c", val)
+				i += 2
+			} else {
+				out = out c
+			}
+		}
+		printf "%s", out
+	}' "$1"
+}
+
+list_payload_names() {
+	local dir="$1" f name
+	[ -d "$dir" ] || return 0
+	for f in "$dir"/*; do
+		[ -f "$f" ] && [ -r "$f" ] || continue
+		name="$(basename "$f")"
+		valid_payload_name "$name" || continue
+		printf '%s\n' "$name"
+	done | awk '
+	{
+		orig = $0
+		s = tolower(orig)
+		key = ""
+		while (match(s, /[0-9]+/)) {
+			num = substr(s, RSTART, RLENGTH)
+			sub(/^0+/, "", num)
+			if (num == "") num = "0"
+			key = key substr(s, 1, RSTART - 1) sprintf("\001%04d%s\002", length(num), num)
+			s = substr(s, RSTART + RLENGTH)
+		}
+		key = key s
+		printf "%s\t%s\n", key, orig
+	}' | LC_ALL=C sort | cut -f2-
+}
+
+serve_payload_list() {
+	local pmode pdelay items="" first=1 name sz sf cnt ts dir_esc body len
+	case "$method" in
+		GET|HEAD) ;;
+		*) send_method_not_allowed; exit 0 ;;
+	esac
+	case "$JB_PAYLOAD_MODE" in
+		router_dir) pmode="router_dir" ;;
+		*) pmode="pldmgr" ;;
+	esac
+	pdelay="$JB_PAYLOAD_DELAY_MS"
+	case "$pdelay" in ''|*[!0-9]*) pdelay=20000 ;; esac
+	if [ "$pdelay" -lt 0 ] || [ "$pdelay" -gt 60000 ]; then pdelay=20000; fi
+
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		sz="$(wc -c < "$JB_PAYLOAD_DIR/$name" 2>/dev/null | tr -d '[:space:]')"
+		case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+		cnt=0
+		ts=0
+		sf="$JB_SERVED_DIR/$name.state"
+		if [ -r "$sf" ]; then
+			read -r cnt ts < "$sf" 2>/dev/null || { cnt=0; ts=0; }
+			case "$cnt" in ''|*[!0-9]*) cnt=0 ;; esac
+			case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+		fi
+		[ "$first" = "1" ] && first=0 || items="${items},"
+		items="${items}{\"name\":\"$(json_escape "$name")\",\"size\":${sz},\"served\":${cnt},\"last_served\":${ts}}"
+	done <<EOF
+$(list_payload_names "$JB_PAYLOAD_DIR")
+EOF
+
+	dir_esc="$(json_escape "$JB_PAYLOAD_DIR")"
+	body="{\"mode\":\"${pmode}\",\"dir\":\"${dir_esc}\",\"delay_ms\":${pdelay},\"base_url\":\"/payloads/\",\"inject_url\":\"/inject.html#auto\",\"payloads\":[${items}]}"
+	len="$(printf '%s' "$body" | wc -c | tr -d '[:space:]')"
+	printf 'Status: 200 OK\r\n'
+	printf 'Content-Type: application/json; charset=utf-8\r\n'
+	printf 'Content-Length: %s\r\n' "$len"
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf 'Pragma: no-cache\r\n'
+	printf '\r\n'
+	[ "$method" = "HEAD" ] || printf '%s' "$body"
+}
+
+serve_payload_file() {
+	local raw="$1" name dir_real file_real sz sf cnt now
+	case "$method" in
+		GET|HEAD) ;;
+		*) send_method_not_allowed; exit 0 ;;
+	esac
+	name="$(urldecode_segment "$raw" 2>/dev/null)" || { send_not_found; exit 0; }
+	valid_payload_name "$name" || { send_not_found; exit 0; }
+	[ -d "$JB_PAYLOAD_DIR" ] || { send_not_found; exit 0; }
+
+	dir_real="$(readlink -f "$JB_PAYLOAD_DIR" 2>/dev/null || printf '%s' "$JB_PAYLOAD_DIR")"
+	[ -n "$dir_real" ] && [ "$dir_real" != "/" ] || { send_not_found; exit 0; }
+	file_real="$(readlink -f "$JB_PAYLOAD_DIR/$name" 2>/dev/null || true)"
+	case "$file_real" in
+		"$dir_real"/*) ;;
+		*) send_not_found; exit 0 ;;
+	esac
+	[ -f "$file_real" ] && [ -r "$file_real" ] || { send_not_found; exit 0; }
+
+	# elfldr sceHttp requires 200 OK, application/octet-stream, uncompressed, exact Content-Length
+	sz="$(wc -c < "$file_real" 2>/dev/null | tr -d '[:space:]')"
+	case "$sz" in ''|*[!0-9]*) send_not_found; exit 0 ;; esac
+	printf 'Status: 200 OK\r\n'
+	printf 'Content-Type: application/octet-stream\r\n'
+	printf 'Content-Length: %s\r\n' "$sz"
+	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
+	printf 'Pragma: no-cache\r\n'
+	printf '\r\n'
+	if [ "$method" = "GET" ]; then
+		if cat "$file_real"; then
+			mkdir -p "$JB_SERVED_DIR" 2>/dev/null || true
+			sf="$JB_SERVED_DIR/$name.state"
+			cnt=0
+			if [ -r "$sf" ]; then
+				read -r cnt _old_ts < "$sf" 2>/dev/null || cnt=0
+				case "$cnt" in ''|*[!0-9]*) cnt=0 ;; esac
+			fi
+			cnt=$((cnt + 1))
+			now="$(date +%s 2>/dev/null || echo 0)"
+			printf '%s %s\n' "$cnt" "$now" > "$sf.tmp.$$" 2>/dev/null && mv -f "$sf.tmp.$$" "$sf" 2>/dev/null || true
+		fi
+	fi
 }
 
 case "$path" in
+	/payloads/list)
+		serve_payload_list
+		exit 0
+		;;
+	/payloads/*)
+		serve_payload_file "${path#/payloads/}"
+		exit 0
+		;;
+	/inject|/inject/)
+		send_redirect "/inject.html${qs:+?$qs}"
+		exit 0
+		;;
 	/netstart/icst|/netstart/icst/*|/netstart/*)
 		send_text "Success"
 		exit 0
@@ -73,10 +261,10 @@ if [ -r "$JB_ROOT/index.html" ]; then
 	printf 'Content-Type: text/html; charset=utf-8\r\n'
 	printf 'Cache-Control: no-cache, no-store, must-revalidate\r\n'
 	printf '\r\n'
-	cat "$JB_ROOT/index.html"
+	[ "$method" = "HEAD" ] || cat "$JB_ROOT/index.html"
 else
 	printf 'Status: 503 Service Unavailable\r\n'
 	printf 'Content-Type: text/plain; charset=utf-8\r\n'
 	printf '\r\n'
-	printf 'ps5block jb-host static root missing: %s/index.html\n' "$JB_ROOT"
+	[ "$method" = "HEAD" ] || printf 'ps5block jb-host static root missing: %s/index.html\n' "$JB_ROOT"
 fi

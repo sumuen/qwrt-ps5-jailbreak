@@ -307,6 +307,40 @@ async function main(userlandRW) {
       }
       const delayRaw = params.get("autoloaddelay") || params.get("plddelay") || "";
       const delayMatch = /^(\d+)$/.exec(delayRaw);
+
+      if (!params.get("autoload")) {
+        const routerCfg = await new Promise((resolve) => {
+          let done = false;
+          const finish = (v) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(v);
+          };
+          const timer = setTimeout(() => finish(null), 1500);
+          try {
+            fetch("/payloads/list?_=" + Date.now(), { cache: "no-store" })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => finish(d))
+              .catch(() => finish(null));
+          } catch (e) {
+            finish(null);
+          }
+        });
+        if (routerCfg && routerCfg.mode === "router_dir") {
+          const list = Array.isArray(routerCfg.payloads) ? routerCfg.payloads : [];
+          const navDelay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 2000;
+          const injectTarget = list.length > 0 ? (routerCfg.inject_url || "/inject.html#auto") : "/inject.html";
+          log(`Router Autoload mode active (${list.length} payload(s)); opening ${injectTarget} in ${(navDelay / 1000).toFixed(1)}s`, "info");
+          setTimeout(() => {
+            try {
+              window.location.href = injectTarget;
+            } catch (e) {}
+          }, navDelay);
+          return;
+        }
+      }
+
       const delay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 2500;
       const defaultUrl = new URL("/relapse/payloads/pldmgr.elf", window.location.origin).href;
       const payloadUrl = params.get("autoload") || defaultUrl;

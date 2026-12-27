@@ -12,8 +12,11 @@
   确保路由器已装 `luci-i18n-base-zh-cn`，清理缓存 `rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*` 后刷新浏览器。
 - **PS5 越狱页面想切换英文 / 中文**：
   在 PS5 浏览器里按手柄 **`△`** 键，或点击右上角语言按钮即可随时切换（会自动记住）。
-- **刷新路由器固件时保留自签证书（可选）**：
-  在路由器 `/etc/sysupgrade.conf` 中添加一行 `/etc/ps5block/`，升级固件后 PS5 无需重新点确认证书。
+- **刷新路由器固件时保留自签证书与载荷库（可选）**：
+  在路由器 `/etc/sysupgrade.conf` 中添加一行 `/etc/ps5block/`，升级固件后 PS5 无需重新点确认证书，也会保留 `/etc/ps5block/payloads/` 里的自定义载荷。
+- **使用路由器目录直推模式（免 U 盘自动注入多个 `.elf` / `.bin`）**：
+  1. 进入 **服务 → PS5 越狱 → 设置 → 越狱托管**，将「越狱后载荷加载方式」改为 **路由器载荷目录（HTTP 自动直推）**，按需调整目录路径（默认 `/etc/ps5block/payloads`）与冷却间隔（默认 `20000 ms`）并保存应用。
+  2. 切到 **推送载荷** 页在「路由器自动推送载荷库」中上传 `.elf` / `.bin`（或直接 `scp` 拷入该目录，推荐用 `10-kstuff.elf`、`20-ps5upload.elf` 等数字前缀控制注入顺序），无需重启服务即可生效。
 
 ## 2. 路由器系统依赖
 
@@ -46,6 +49,7 @@
 ├── docs/{ARCHITECTURE.md,DEPLOY.md}                # 原理说明与排障/开发文档
 ├── scripts/{postinst,prerm,postrm}                 # 安装/卸载脚本（opkg / apk 共用）
 ├── tools/{build_lmo.py,build_release.py}           # 中文词典编译与 .ipk/.apk 打包脚本
+├── tests/                                          # 纯 Shell CGI / CLI / 前端合约自动化单测
 ├── src/                                            # OpenWrt / QWRT 插件主体
 └── jb-host/                                        # 内置离线越狱网页（打包时自动打进 /usr/share/ps5block/jb-host/www）
 ```
