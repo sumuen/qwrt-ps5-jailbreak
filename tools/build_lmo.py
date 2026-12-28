@@ -794,6 +794,82 @@ NEW_ZH = {
     "GitHub download mirror prefix (optional)": "GitHub 下载加速镜像前缀（可选）",
     "Optional HTTPS proxy prefix (e.g. https://ghfast.top/) prepended only to verified official GitHub Release downloads, with automatic direct fallback.":
         "可选的 HTTPS 镜像前缀（如 https://ghfast.top/），仅用于加速拉取官方白名单 Release 安装包，失败时自动回退直连 GitHub，且全程强制 SHA-256 验签。",
+
+    # v2.3.3 Three-layer orthogonal DNS refactor & redesigned Diagnostics UI
+    'Isolated DNS sinkhole did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Diagnostics.':
+        "隔离 DNS 引擎未对 PS5 更新域 AAAA 查询返回 NXDOMAIN，请在「网络诊断」点击「重新应用规则」。",
+    'Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Diagnostics.':
+        "PS5 专属隔离 DNS 引擎（:5553）未运行，请在「网络诊断」点击「重新应用规则」。",
+    "Pure LAN": "纯局域网",
+    "WAN cut": "已断外网",
+    "LAN IPv6 → :5554 update-only guard (zero non-PS5 impact)":
+        "全 LAN IPv6 → :5554 纯更新盾（非 PS5 零误伤）",
+    "LAN local IPv6 → :5554 update-only guard":
+        "全 LAN 本机 IPv6 → :5554 纯更新盾",
+    "LAN strict drop (dns_strict_v6_lan) + local :5554":
+        "全 LAN 严格丢弃外网（dns_strict_v6_lan）+ 本机 :5554",
+    "Console IPv6 → :5553 isolated sinkhole":
+        "主机 IPv6 → :5553 双栈隔离解析",
+    "Console local IPv6 → :5553 isolated sinkhole":
+        "主机本机 IPv6 → :5553 双栈隔离解析",
+    "Console strict drop (dns_strict_v6) + local :5553":
+        "主机严格丢弃外网（dns_strict_v6）+ 本机 :5553",
+    "Update-only CDN": "纯更新 CDN（零误伤）",
+    "Local probe %s:%d · %s": "本机实测 %s:%d · %s",
+    "Main dnsmasq zero-pollution": "主 dnsmasq 零污染",
+    "2. Isolated DNS AAAA block": "2. 隔离 DNS AAAA 拦截实测",
+    "3. LAN IPv6 :53 guard": "3. 全 LAN IPv6 :53 防护",
+    "Kernel hook": "内核优先级",
+    "PS5 DNS :%d": "PS5 DNS :%d",
+    "Dual-stack": "双栈运行中",
+    "Main dnsmasq": "主 dnsmasq",
+    "Zero-pollution": "零污染",
+    "Legacy entries": "含旧规则",
+    "IPv6 guard :%d": "IPv6 盾 :%d",
+    "Update-only": "纯更新运行中",
+    "Upstream DNS": "自动上游",
+    "Pure LAN mode enabled: PS5 WAN traffic cut.": "已开启纯局域网模式：PS5 外网已切断（局域网推载荷/FTP 正常）。",
+    "Pure LAN mode disabled: PS5 WAN access restored.": "已关闭纯局域网模式：PS5 外网访问已恢复（仍受防更新保护）。",
+    "Disable Pure LAN Mode": "关闭纯局域网模式",
+    "Enable Pure LAN Mode": "开启纯局域网（断外网）",
+    "Diagnostics & Operations": "架构总览与快捷运维",
+    ":%d PS5 dual-stack": ":%d PS5 双栈隔离",
+    ":%d IPv6 update-only": ":%d 全 LAN 纯更新 IPv6 盾",
+    "Main dnsmasq has legacy entries": "主 dnsmasq 残留旧规则",
+    "Isolated DNS engine": "隔离 DNS 引擎",
+    "Zero-cache dual-stack sinkhole · Upstream: ": "零缓存双栈隔离解析 · 上游转发：",
+    "Payload folder: ": "载荷目录：",
+    "PS5-only hijacked domains (%d):": "仅对 PS5 劫持的域名（%d 个）：",
+    "Jailbreak Host & Isolated DNS Service": "越狱托管与隔离 DNS 服务",
+    "Live probe: %s · Zero main dnsmasq pollution": "实时探测：%s · 主 dnsmasq 零污染",
+    "isolated sinkhole (:%d / :%d)": "隔离解析引擎（:%d / :%d）",
+    "Target: %s · Redirected: %d · Leaked dropped: %d": "重定向目标：%s · 已劫持：%d · 漏网丢弃：%d",
+    "1. Isolated DNS block": "1. 隔离 DNS 域名拦截",
+    "Returns NXDOMAIN for PlayStation update and PSN domains inside :5553/:5554 without polluting main dnsmasq.":
+        "在独立 :5553/:5554 引擎内返回 NXDOMAIN，不污染路由器主 dnsmasq，兼容 OpenClash/AdGuardHome/SmartDNS/MosDNS。",
+    "2. Kernel DNS redirect (-160)": "2. 内核 DNS 重定向 (-160)",
+    "Captures PS5 port-53 requests ahead of OpenClash/PassWall/Nikki and steers them to the isolated sinkhole.":
+        "在 OpenClash/PassWall/Nikki 之前抢先接管 53 端口请求并导入隔离解析引擎。",
+    "Drops external port-53 DNS requests directly at priority -170.":
+        "在内核 -170 优先级直接丢弃外网 53 端口明文 DNS 请求。",
+    "Drops PS5-scoped encrypted DNS on port 853 (zero impact on phones/PCs).":
+        "仅丢弃 PS5 主机的 853 端口加密 DNS（DoT/DoQ），不影响手机与电脑。",
+    "Drops PS5-scoped connections to public DoH resolvers.":
+        "仅丢弃 PS5 主机访问主流公共 DoH 加密解析服务器的连接。",
+    "Drops dedicated Sony update CDN IPs outbound and sends inbound TCP RST; excludes shared Cloudflare/Akamai CDNs.":
+        "仅阻断索尼专用更新/下载 CDN IP 并入向发 TCP RST，排除 Cloudflare/Akamai 共享节点避免误伤。",
+    "7. Pure LAN mode (cut WAN)": "7. 纯局域网模式（切断外网）",
+    "Optional: cuts all PS5 WAN traffic while keeping router jb-host and LAN PC access (FTP/Payload) open.":
+        "可选：彻底切断 PS5 外网访问，保留本路由越狱页与局域网 PC（推载荷/FTP）连通。",
+    "Blocked WAN packets: %d": "已拦截外网包：%d",
+    "3-layer orthogonal · zero non-PS5 impact": "三层正交 · 非 PS5 零误伤",
+    "%d active record(s)": "共 %d 条活跃记录",
+    "Isolated DNS block": "隔离 DNS 域名拦截",
+    "Return NXDOMAIN inside isolated :5553/:5554 sinkhole without polluting main dnsmasq (zero impact on non-PS5 devices, compatible with AdGuardHome/SmartDNS/MosDNS/OpenClash).":
+        "在独立双栈 :5553/:5554 内返回 NXDOMAIN，绝不污染主 dnsmasq，对非 PS5 设备零误伤并兼容 AdGuardHome/SmartDNS/MosDNS/OpenClash。",
+    "Pure LAN mode (cut PS5 internet)": "纯局域网模式（切断 PS5 外网）",
+    "Optional (off by default). Cuts all PS5 WAN traffic while keeping router jailbreak host and LAN PC access (FTP / Payload) working — 0% update leak risk.":
+        "可选（默认关闭）。彻底切断 PS5 外网，仅保留路由器离线越狱页与局域网电脑（FTP/推载荷）通信，实现 0% 偷跑更新风险；需下载自制商店时随时临时关闭即可。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

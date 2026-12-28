@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.2"
+VERSION="2.3.3"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
@@ -30,6 +30,10 @@ PAYLOAD_DIR="${PS5BLOCK_PAYLOAD_DIR:-/tmp/ps5block-payload}"
 DNS_FWD_PORT=5553
 DNS_FWD_CONF="$STATE_DIR/dnsmasq.conf"
 DNS_FWD_PID="$STATE_DIR/dnsmasq.pid"
+# Isolated update-only IPv6/repeater DNS guard (blocks ONLY system update domains, zero non-PS5 collateral)
+DNS_V6_GUARD_PORT=5554
+DNS_V6_GUARD_CONF="$STATE_DIR/dnsmasq-v6guard.conf"
+DNS_V6_GUARD_PID="$STATE_DIR/dnsmasq-v6guard.pid"
 
 # Local transparent jailbreak host (Phase 1: ElNino 14.00-14.42 + Relapse <=13.60)
 JB_DOMAINS="manuals.playstation.net support.playstation.com www.playstation.com relapse.home.arpa ena.net.playstation.net"
@@ -75,8 +79,10 @@ TEST_HOST="dus01.ps5.update.playstation.net"
 GAME_TEST_HOST="gs2.ww.prod.dl.playstation.net"
 # Additional PS5 game/patch download CDN hostnames resolved in "all" mode
 ALL_EXTRA_L3="gs2.ww.prod.dl.playstation.net gs-sec.ww.np.dl.playstation.net sgst.prod.dl.playstation.net st.prod.dl.playstation.net vulcan.dl.playstation.net"
-# Shared CDNs kept DNS-only in L3 resolution
-L3_SKIP="a192.d.akamai.net sony.akadns.net"
+# Dedicated Sony system update CDN edge hostnames (safe for whole-LAN IPv6 @upd6)
+UPDATE_CDN_L3="al02.cdn.update.playstation.net a01.cdn.update.playstation.org.edgesuite.net ps5.cdn.update.playstation.net.edgesuite.net"
+# Shared CDNs kept DNS-only in L3 resolution (never pull shared Cloudflare/Akamai IPs into @upd4/@upd6)
+L3_SKIP="a192.d.akamai.net sony.akadns.net psndl.net"
 
 # Public DNS / DoH / DoT resolvers (blocked for consoles when block_doh=1)
 DOH4="1.1.1.1 1.0.0.1 1.1.1.2 1.0.0.2 1.1.1.3 1.0.0.3 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 9.9.9.10 149.112.112.10 9.9.9.11 149.112.112.11 94.140.14.14 94.140.15.15 94.140.14.15 94.140.15.16 94.140.14.140 94.140.14.141 208.67.222.222 208.67.220.220 208.67.222.123 208.67.220.123 77.88.8.8 77.88.8.1 77.88.8.88 77.88.8.2 77.88.8.7 77.88.8.3 76.76.2.0 76.76.10.0 185.228.168.9 185.228.169.9 185.228.168.168 185.228.169.168 45.90.28.0 45.90.30.0 194.242.2.2 194.242.2.3 101.101.101.101 223.5.5.5 223.6.6.6 119.29.29.29 180.76.76.76 64.6.64.6 64.6.65.6 156.154.70.1 156.154.71.1 4.2.2.1 4.2.2.2 8.26.56.26 8.20.247.20 84.200.69.80 84.200.70.40 193.110.81.0 185.253.5.0 76.223.122.150 76.76.19.19"
@@ -110,7 +116,7 @@ layer() {
 	fi
 }
 
-# strict DNS: 1 = drop external port 53 directly; 0 = redirect to router (+ forward leak guard)
+# strict DNS: 1 = drop external port 53 directly; 0 = redirect to isolated sinkhole (+ forward leak guard)
 strict_mode() {
 	local v
 	if [ "$(cfg mode ip)" = "global" ]; then
@@ -120,6 +126,15 @@ strict_mode() {
 	fi
 	case "$v" in
 		1|on|all|true) echo 1 ;;
+		*) echo 0 ;;
+	esac
+}
+
+# Pure LAN mode: cut all console WAN egress (forward oifname != @lan_if) while keeping router jb-host and LAN PCs reachable
+lan_only_mode() {
+	[ "$(cfg mode ip)" = "global" ] && { echo 0; return; }
+	case "$(cfg lan_only 0)" in
+		1|on|true) echo 1 ;;
 		*) echo 0 ;;
 	esac
 }
@@ -422,6 +437,65 @@ main_dns_port() {
 	else
 		echo 53
 	fi
+}
+
+# Returns 1 if any managed LAN interface has RA or DHCPv6 enabled
+lan_ipv6_enabled() {
+	local nets n ra dv6
+	nets="$(uci -q get ps5block.main.lan_iface)"
+	[ -n "$nets" ] || nets="lan"
+	for n in $nets; do
+		ra="$(uci -q get "dhcp.$n.ra")"
+		dv6="$(uci -q get "dhcp.$n.dhcpv6")"
+		case "$ra" in ''|disabled|0|off|none) ;; *) echo 1; return ;; esac
+		case "$dv6" in ''|disabled|0|off|none) ;; *) echo 1; return ;; esac
+	done
+	echo 0
+}
+
+# Detect whether a local DNS server (dnsmasq / AdGuardHome / SmartDNS / MosDNS) is actively listening on loopback/wildcard :53
+local_port_53_listening() {
+	if command -v ss >/dev/null 2>&1; then
+		ss -H -tuln 2>/dev/null | awk '$5 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]|::):53$/ { ok = 1; exit } END { exit !ok }'
+		return $?
+	elif command -v netstat >/dev/null 2>&1; then
+		netstat -tuln 2>/dev/null | awk 'NR > 2 && $4 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]|:::):53$/ { ok = 1; exit } END { exit !ok }'
+		return $?
+	fi
+	return 1
+}
+
+# Auto-detect the real router upstream DNS target for non-blocked queries forwarded from :5553/:5554.
+# Works seamlessly with stock dnsmasq, OpenClash (redir=1 & redir=2), Nikki/Mihomo, AdGuardHome, SmartDNS, and MosDNS.
+upstream_dns_target() {
+	if [ -n "${PS5BLOCK_UPSTREAM_DNS:-}" ]; then
+		echo "$PS5BLOCK_UPSTREAM_DNS"
+		return
+	fi
+	if oc_running && [ "$(oc_uci enable_redirect_dns)" = "2" ]; then
+		local ocp
+		ocp="$(oc_uci dns_port)"
+		case "$ocp" in ''|*[!0-9]*) ocp="7874" ;; esac
+		if [ "$ocp" -ge 1 ] && [ "$ocp" -le 65535 ]; then
+			echo "127.0.0.1#$ocp"
+			return
+		fi
+	fi
+	if pidof mihomo >/dev/null 2>&1; then
+		local np
+		np="$(uci -q get nikki.mixin.dns_port)"
+		[ -n "$np" ] || np="$(uci -q get mihomo.mixin.dns_port)"
+		case "$np" in ''|*[!0-9]*) np="" ;; esac
+		if [ -n "$np" ] && [ "$np" -ge 1 ] && [ "$np" -le 65535 ]; then
+			echo "127.0.0.1#$np"
+			return
+		fi
+	fi
+	if local_port_53_listening; then
+		echo "127.0.0.1#53"
+		return
+	fi
+	echo "127.0.0.1#$(main_dns_port)"
 }
 
 lan_primary_ip() {
@@ -789,29 +863,36 @@ effective_domains() {
 	} | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\*\.//' | grep -vE '^(\*\.|\*|$)'
 }
 
-dns_sync() { # $1 = 1 to install entries, 0 to remove
-	local want="" have s d cur changed=0
-	[ "$1" = "1" ] && [ "$(layer dns_block)" = "1" ] && \
-		want="$(effective_domains | grep -E '[a-z]' | sort -u | tr '\n' ' ')"
+# Pure system-software update domains (used by :5554 whole-LAN IPv6/repeater guard with zero non-PS5 collateral)
+update_only_domains() {
+	grep -vE '^[[:space:]]*(#|$)' "$SHARE/domains.updates" 2>/dev/null \
+		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\*\.//' \
+		| grep -vE '^(\*\.|\*|$)'
+}
+
+# v2.3.3 orthogonal DNS architecture never pollutes router main dnsmasq (/etc/config/dhcp).
+# dns_sync 0 cleans up any legacy /etc/ps5block.dns entries left over from <= v2.3.2 on upgrade/teardown.
+dns_sync() { # $1 = 0 to remove legacy main dnsmasq entries (1 is a cleanup no-op in v2.3.3+)
+	local have s d cur changed=0
 	have="$(cat "$DNS_STATE" 2>/dev/null)"
-	for s in $(dnsmasq_sections); do
-		cur=" $(uci -q get "dhcp.$s.address") "
-		for d in $have; do
-			case " $want " in *" $d "*) continue ;; esac
-			case "$cur" in *" /$d/ "*) uci -q del_list "dhcp.$s.address=/$d/"; changed=1 ;; esac
+	if [ -n "$have" ]; then
+		for s in $(dnsmasq_sections); do
+			cur=" $(uci -q get "dhcp.$s.address") "
+			for d in $have; do
+				case "$cur" in *" /$d/ "*) uci -q del_list "dhcp.$s.address=/$d/"; changed=1 ;; esac
+			done
 		done
-		for d in $want; do
-			case "$cur" in *" /$d/ "*) ;; *) uci add_list "dhcp.$s.address=/$d/"; changed=1 ;; esac
-		done
-	done
-	# /etc is on flash: write the state file only when it changes
-	if [ -z "$want" ]; then rm -f "$DNS_STATE"
-	elif [ "$want" != "$have" ]; then echo "$want" > "$DNS_STATE"; fi
-	if [ "$changed" = "1" ]; then
-		uci commit dhcp
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
-		log "dnsmasq updated"
+		rm -f "$DNS_STATE"
+		if [ "$changed" = "1" ]; then
+			uci commit dhcp
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1
+			log "cleaned legacy main dnsmasq entries (zero-pollution isolated DNS active)"
+		fi
 	fi
+}
+
+main_dns_clean() {
+	[ ! -s "$DNS_STATE" ]
 }
 
 dns_entry_present() {
@@ -824,15 +905,15 @@ dns_entry_present() {
 	return 1
 }
 
-# Execute local nslookup against 127.0.0.1 handling OpenWrt/QWRT BusyBox (-p PORT, -q=AAAA),
+# Execute local nslookup against srv (default 127.0.0.1) handling OpenWrt/QWRT BusyBox (-p PORT, -q=AAAA),
 # upstream BusyBox (-port=PORT, -q=AAAA), and BIND (-port=PORT, -q=AAAA).
-nslookup_local() { # host port [qtype]
-	local host="$1" mp="${2:-53}" qtype="$3" help_out="" use_short_p=0 out=""
+nslookup_local() { # host port [qtype] [server_ip=127.0.0.1]
+	local host="$1" mp="${2:-53}" qtype="$3" srv="${4:-127.0.0.1}" help_out="" use_short_p=0 out=""
 	if [ "$mp" = "53" ]; then
 		if [ -n "$qtype" ]; then
-			nslookup "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup "-q=$qtype" "$host" "$srv" </dev/null 2>&1
 		else
-			nslookup "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup "$host" "$srv" </dev/null 2>&1
 		fi
 		return
 	fi
@@ -843,32 +924,32 @@ nslookup_local() { # host port [qtype]
 	fi
 	if [ "$use_short_p" = "1" ]; then
 		if [ -n "$qtype" ]; then
-			nslookup -p "$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup -p "$mp" "-q=$qtype" "$host" "$srv" </dev/null 2>&1
 		else
-			nslookup -p "$mp" "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup -p "$mp" "$host" "$srv" </dev/null 2>&1
 		fi
 		return
 	fi
 	if [ -n "$qtype" ]; then
-		out="$(nslookup "-port=$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1)"
+		out="$(nslookup "-port=$mp" "-q=$qtype" "$host" "$srv" </dev/null 2>&1)"
 	else
-		out="$(nslookup "-port=$mp" "$host" 127.0.0.1 </dev/null 2>&1)"
+		out="$(nslookup "-port=$mp" "$host" "$srv" </dev/null 2>&1)"
 	fi
 	# Fallback for standalone nslookup_lede binaries whose --help omits "BusyBox"
 	if printf '%s\n' "$out" | grep -qiE "invalid number 'ort=|invalid option|unrecognized option"; then
 		if [ -n "$qtype" ]; then
-			nslookup -p "$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup -p "$mp" "-q=$qtype" "$host" "$srv" </dev/null 2>&1
 		else
-			nslookup -p "$mp" "$host" 127.0.0.1 </dev/null 2>&1
+			nslookup -p "$mp" "$host" "$srv" </dev/null 2>&1
 		fi
 		return
 	fi
 	printf '%s\n' "$out"
 }
 
-dns_test_host() { # host [port] -> blocked | resolves | error
-	local host="$1" mp="${2:-$(main_dns_port)}" out
-	out="$(nslookup_local "$host" "$mp" "")"
+dns_test_host() { # host [port] [server_ip] -> blocked | resolves | error
+	local host="$1" mp="${2:-$(main_dns_port)}" srv="${3:-127.0.0.1}" out
+	out="$(nslookup_local "$host" "$mp" "" "$srv")"
 	if echo "$out" | grep -qiE "NXDOMAIN|Non-existent domain|not found"; then echo blocked
 	elif echo "$out" | grep -qiE "has A(AAA)? address[[:space:]]+"; then echo resolves
 	elif echo "$out" | awk '/^Name:/ {f=1} f && /^Address/ {ok=1} END {exit !ok}'; then echo resolves
@@ -876,9 +957,9 @@ dns_test_host() { # host [port] -> blocked | resolves | error
 	else echo error; fi
 }
 
-dns_test_host_aaaa() { # host [port] -> blocked | resolves | nodata | error
-	local host="$1" mp="${2:-$(main_dns_port)}" out
-	out="$(nslookup_local "$host" "$mp" "AAAA")"
+dns_test_host_aaaa() { # host [port] [server_ip] -> blocked | resolves | nodata | error
+	local host="$1" mp="${2:-$(main_dns_port)}" srv="${3:-127.0.0.1}" out
+	out="$(nslookup_local "$host" "$mp" "AAAA" "$srv")"
 	# Require explicit NXDOMAIN so upstream NOERROR/NODATA is never mistaken for a local block.
 	# QWRT/OpenWrt BusyBox nslookup prints "<host>\thas AAAA address <ipv6>" without Name:/Address: lines.
 	if echo "$out" | grep -qiE "NXDOMAIN|Non-existent domain"; then echo blocked
@@ -1026,32 +1107,61 @@ dns_forwarder_stop() {
 	rm -f "$DNS_FWD_CONF"
 }
 
+dns_forwarder_running() {
+	[ -f "$DNS_FWD_PID" ] && kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null
+}
+
+dns_v6_guard_running() {
+	[ -f "$DNS_V6_GUARD_PID" ] && kill -0 "$(cat "$DNS_V6_GUARD_PID" 2>/dev/null)" 2>/dev/null
+}
+
+dns_v6_guard_needed() {
+	local mode
+	[ "$(cfg enabled 0)" = "1" ] || return 1
+	mode="$(cfg mode ip)"
+	if [ "$mode" = "ip" ]; then
+		[ "$(layer dns_block)" = "1" ] || [ "$(layer force_dns)" = "1" ] && return 0
+	elif [ "$mode" != "global" ] && [ "$(cfg repeater_block 0)" = "1" ]; then
+		return 0
+	fi
+	return 1
+}
+
 dns_forwarder_conf() {
-	local srvs s d jb_on lan_ip main_dp ip
+	local srvs s d jb_on lan_ip up_tgt devs dev
 	srvs="$(dns_servers)"
 	jb_on="$(jb_enabled)"
 	lan_ip="$(lan_primary_ip)"
-	main_dp="$(main_dns_port)"
+	up_tgt="$(upstream_dns_target)"
+	devs="$(lan_devices)"
 	echo "port=$DNS_FWD_PORT"
-	# Omit 127.0.0.1 and use bind-dynamic: prevents OpenClash's
-	# `netstat -nlp | grep 127.0.0.1:.*dnsmasq | head -1` from mis-detecting :5553
-	# as the main dnsmasq port, while surviving early-boot interface address updates.
+	# Dual-stack LAN-only binding via bind-dynamic + interface=<lan_dev> + except-interface=lo:
+	# - Serves IPv4 and IPv6 (ULA/GUA/fe80::) on LAN interfaces automatically and tracks prefix updates
+	# - NEVER binds 127.0.0.1 or ::1, preventing OpenClash :5553 port collision
 	echo "bind-dynamic"
-	for ip in $(lan_ipv4_addrs); do
-		echo "listen-address=$ip"
-	done
+	echo "except-interface=lo"
+	if [ -n "$devs" ]; then
+		for dev in $devs; do
+			echo "interface=$dev"
+		done
+	else
+		for s in $(lan_ipv4_addrs); do
+			echo "listen-address=$s"
+		done
+	fi
 	echo "no-resolv"
 	echo "no-poll"
 	echo "no-hosts"
-	echo "cache-size=1000"
+	# Zero cache so :5553 never serves stale records in front of OpenClash Fake-IP / AdGuardHome / SmartDNS
+	echo "cache-size=0"
 	echo "pid-file=$DNS_FWD_PID"
 	if [ -n "$srvs" ]; then
 		for s in $srvs; do
 			echo "server=$s"
 		done
 	else
-		# Forward non-blocked, non-hijacked console queries to router main dnsmasq (:$main_dp -> OpenClash :7874)
-		echo "server=127.0.0.1#$main_dp"
+		# Auto-detected active router upstream DNS (stock dnsmasq / OpenClash / Nikki / AdGuardHome / SmartDNS / MosDNS)
+		echo "server=$up_tgt"
 	fi
 	if [ "$(layer dns_block)" = "1" ]; then
 		for d in $(effective_domains | grep -E '[a-z]' | sort -u); do
@@ -1069,6 +1179,52 @@ dns_forwarder_conf() {
 	fi
 }
 
+dns_v6_guard_stop() {
+	local pid i=0
+	if [ -f "$DNS_V6_GUARD_PID" ]; then
+		pid="$(cat "$DNS_V6_GUARD_PID" 2>/dev/null)"
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			kill "$pid" 2>/dev/null
+			while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+				sleep 0.1 2>/dev/null || sleep 1
+				i=$((i + 1))
+			done
+			kill -9 "$pid" 2>/dev/null
+		fi
+		rm -f "$DNS_V6_GUARD_PID"
+	fi
+	rm -f "$DNS_V6_GUARD_CONF"
+}
+
+# Pure system-update-only dual-stack DNS forwarder (:5554) for mode=ip whole-LAN IPv6 and repeater shield.
+# Blocks ONLY the 3 PlayStation system update domains; passes all other domains (including playstation.com) untouched.
+dns_v6_guard_conf() {
+	local up_tgt devs dev s d
+	up_tgt="$(upstream_dns_target)"
+	devs="$(lan_devices)"
+	echo "port=$DNS_V6_GUARD_PORT"
+	echo "bind-dynamic"
+	echo "except-interface=lo"
+	if [ -n "$devs" ]; then
+		for dev in $devs; do
+			echo "interface=$dev"
+		done
+	else
+		for s in $(lan_ipv4_addrs); do
+			echo "listen-address=$s"
+		done
+	fi
+	echo "no-resolv"
+	echo "no-poll"
+	echo "no-hosts"
+	echo "cache-size=0"
+	echo "pid-file=$DNS_V6_GUARD_PID"
+	echo "server=$up_tgt"
+	for d in $(update_only_domains | sort -u); do
+		echo "address=/$d/"
+	done
+}
+
 dns_forwarder_sync() {
 	local srvs jb_on need_restart=0
 	srvs="$(dns_servers)"
@@ -1077,7 +1233,7 @@ dns_forwarder_sync() {
 		dns_forwarder_stop
 		return 0
 	fi
-	if [ "$jb_on" != "1" ] && { [ "$(layer force_dns)" != "1" ] || [ -z "$srvs" ]; }; then
+	if [ "$jb_on" != "1" ] && [ "$(layer dns_block)" != "1" ] && { [ "$(layer force_dns)" != "1" ] || [ -z "$srvs" ]; }; then
 		dns_forwarder_stop
 		return 0
 	fi
@@ -1085,7 +1241,7 @@ dns_forwarder_sync() {
 	mkdir -p "$STATE_DIR"
 	dns_forwarder_conf > "$DNS_FWD_CONF.tmp"
 
-	if [ ! -f "$DNS_FWD_PID" ] || ! kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null; then
+	if ! dns_forwarder_running; then
 		need_restart=1
 	elif ! cmp -s "$DNS_FWD_CONF.tmp" "$DNS_FWD_CONF"; then
 		need_restart=1
@@ -1096,18 +1252,49 @@ dns_forwarder_sync() {
 		mv "$DNS_FWD_CONF.tmp" "$DNS_FWD_CONF"
 		if command -v dnsmasq >/dev/null 2>&1; then
 			dnsmasq -C "$DNS_FWD_CONF" >/dev/null 2>&1
-			log "dns forwarder started on port $DNS_FWD_PORT (jb_host=$jb_on)"
+			log "dual-stack PS5 DNS sinkhole started on port $DNS_FWD_PORT (jb_host=$jb_on)"
 		elif [ -x /usr/sbin/dnsmasq ]; then
 			/usr/sbin/dnsmasq -C "$DNS_FWD_CONF" >/dev/null 2>&1
-			log "dns forwarder started on port $DNS_FWD_PORT (jb_host=$jb_on)"
+			log "dual-stack PS5 DNS sinkhole started on port $DNS_FWD_PORT (jb_host=$jb_on)"
 		fi
 	else
 		rm -f "$DNS_FWD_CONF.tmp"
 	fi
 }
 
+dns_v6_guard_sync() {
+	local need_restart=0
+	if ! dns_v6_guard_needed; then
+		dns_v6_guard_stop
+		return 0
+	fi
+
+	mkdir -p "$STATE_DIR"
+	dns_v6_guard_conf > "$DNS_V6_GUARD_CONF.tmp"
+
+	if ! dns_v6_guard_running; then
+		need_restart=1
+	elif ! cmp -s "$DNS_V6_GUARD_CONF.tmp" "$DNS_V6_GUARD_CONF"; then
+		need_restart=1
+	fi
+
+	if [ "$need_restart" = "1" ]; then
+		dns_v6_guard_stop
+		mv "$DNS_V6_GUARD_CONF.tmp" "$DNS_V6_GUARD_CONF"
+		if command -v dnsmasq >/dev/null 2>&1; then
+			dnsmasq -C "$DNS_V6_GUARD_CONF" >/dev/null 2>&1
+			log "update-only IPv6 DNS guard started on port $DNS_V6_GUARD_PORT"
+		elif [ -x /usr/sbin/dnsmasq ]; then
+			/usr/sbin/dnsmasq -C "$DNS_V6_GUARD_CONF" >/dev/null 2>&1
+			log "update-only IPv6 DNS guard started on port $DNS_V6_GUARD_PORT"
+		fi
+	else
+		rm -f "$DNS_V6_GUARD_CONF.tmp"
+	fi
+}
+
 build_ruleset() {
-	local mode match match_v4 match_in rep_match rep_match_v4 has_v6 has_in_match devs macs cips rmacs jips u4 u6 d4 d6 strict srvs ext dp main_dp jb_on jb_hp jb_hsp
+	local mode match match_v4 match_in rep_match rep_match_v4 has_v6 has_in_match devs macs cips rmacs jips u4 u6 d4 d6 strict srvs ext dp loc jb_on jb_hp jb_hsp sink_on v6_guard_on lan_only
 	mode="$(cfg mode ip)"
 	devs="$(lan_devices | awk '{ printf "%s\"%s\"", (n++ ? ", " : ""), $0 }')"
 	[ -n "$devs" ] || devs='"br-lan"'
@@ -1120,13 +1307,22 @@ build_ruleset() {
 	jb_on="$(jb_enabled)"
 	jb_hp="$(jb_http_port)"
 	jb_hsp="$(jb_https_port)"
-	main_dp="$(main_dns_port)"
 	[ "$jb_on" = "1" ] && jips="$(lan_ipv4_addrs | join_comma)"
 	d4="$(echo $DOH4 | tr ' ' '\n' | join_comma)"
 	d6="$(echo $DOH6 | tr ' ' '\n' | join_comma)"
 	u4="$(cat "$STATE_DIR/upd4" 2>/dev/null)"
 	u6="$(cat "$STATE_DIR/upd6" 2>/dev/null)"
 	strict="$(strict_mode)"
+	lan_only="$(lan_only_mode)"
+	srvs="$(dns_servers)"
+	sink_on=0
+	if [ "$jb_on" = "1" ] || [ "$(layer dns_block)" = "1" ] || { [ "$(layer force_dns)" = "1" ] && [ -n "$srvs" ]; }; then
+		sink_on=1
+	fi
+	v6_guard_on=0
+	if [ "$mode" = "ip" ] && { [ "$(layer dns_block)" = "1" ] || [ "$(layer force_dns)" = "1" ]; }; then
+		v6_guard_on=1
+	fi
 	rep_match="iifname @lan_if ether saddr @repeater_macs"
 	rep_match_v4="iifname @lan_if meta nfproto ipv4 ether saddr @repeater_macs"
 
@@ -1165,63 +1361,49 @@ build_ruleset() {
 	nft_set upd4 ipv4_addr "$u4"
 	nft_set upd6 ipv6_addr "$u6"
 	echo ""
-	# NAT prerouting at -160 runs before OpenClash (-150/-100), fw4 dstnat (-100), and SSR Plus+ ss_spec (0)
+	# Layer 1 (NAT prerouting at -160): runs BEFORE OpenClash (-150/-100), fw4/PassWall/Nikki dstnat (-100), and SSR+ (0).
+	# Routes PS5 DNS strictly to isolated dual-stack :5553 and (in ip mode) LAN IPv6 DNS to update-only :5554 — zero main dnsmasq pollution.
 	echo "	chain dns_redirect {"
 	echo "		type nat hook prerouting priority -160; policy accept;"
-	ext="meta l4proto { tcp, udp } th dport 53 fib daddr type != local"
 	dp="meta l4proto { tcp, udp } th dport 53"
-	srvs="$(dns_servers)"
-	if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
-		if [ "$jb_on" = "1" ]; then
-			# :$DNS_FWD_PORT listens on IPv4 LAN addresses only; keep IPv6 external :53 on dual-stack main dnsmasq
+	loc="meta l4proto { tcp, udp } th dport 53 fib daddr type local"
+	if [ "$sink_on" = "1" ]; then
+		if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
 			echo "		$match_v4 $dp counter redirect to :$DNS_FWD_PORT comment \"force_dns\""
 			if [ "$has_v6" = "1" ]; then
-				echo "		$match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6\""
-			else
-				echo "		iifname @lan_if meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6_lan\""
-			fi
-			# Keep repeater shield devices on main dnsmasq (:$main_dp) so non-PS5 clients are not hijacked
-			if [ -n "$rmacs" ]; then
-				if [ -z "$srvs" ]; then
-					echo "		$rep_match_v4 $ext counter redirect to :$main_dp comment \"rep_force_dns\""
-				else
-					echo "		$rep_match_v4 $dp counter redirect to :$DNS_FWD_PORT comment \"rep_force_dns\""
-				fi
-				[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"rep_force_dns_v6\""
-			fi
-		elif [ -z "$srvs" ]; then
-			echo "		$match_v4 $ext counter redirect to :$main_dp comment \"force_dns\""
-			if [ "$has_v6" = "1" ]; then
-				echo "		$match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6\""
-			else
-				echo "		iifname @lan_if meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6_lan\""
-			fi
-			if [ -n "$rmacs" ]; then
-				echo "		$rep_match_v4 $ext counter redirect to :$main_dp comment \"rep_force_dns\""
-				[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"rep_force_dns_v6\""
+				echo "		$match meta nfproto ipv6 $dp counter redirect to :$DNS_FWD_PORT comment \"force_dns_v6\""
 			fi
 		else
-			# Custom dns_server uses IPv4-only :$DNS_FWD_PORT; route IPv6 external :53 to dual-stack main dnsmasq
-			echo "		$match_v4 $dp counter redirect to :$DNS_FWD_PORT comment \"force_dns\""
+			# Strict DNS drops external :53 in chain block (-170); local :53 still hits isolated :5553 for dns_block + jb-host
+			echo "		$match_v4 $loc counter redirect to :$DNS_FWD_PORT comment \"dns_local\""
 			if [ "$has_v6" = "1" ]; then
-				echo "		$match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6\""
-			else
-				echo "		iifname @lan_if meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"force_dns_v6_lan\""
-			fi
-			if [ -n "$rmacs" ]; then
-				echo "		$rep_match_v4 $dp counter redirect to :$DNS_FWD_PORT comment \"rep_force_dns\""
-				[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 $ext counter redirect to :$main_dp comment \"rep_force_dns_v6\""
+				echo "		$match meta nfproto ipv6 $loc counter redirect to :$DNS_FWD_PORT comment \"dns_local_v6\""
 			fi
 		fi
-	elif [ "$jb_on" = "1" ]; then
-		echo "		$match_v4 meta l4proto { tcp, udp } th dport 53 fib daddr type local counter redirect to :$DNS_FWD_PORT comment \"jb_dns_local\""
+	fi
+	if [ "$v6_guard_on" = "1" ]; then
+		if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
+			echo "		iifname @lan_if meta nfproto ipv6 $dp counter redirect to :$DNS_V6_GUARD_PORT comment \"force_dns_v6_lan\""
+		else
+			echo "		iifname @lan_if meta nfproto ipv6 $loc counter redirect to :$DNS_V6_GUARD_PORT comment \"dns_v6_guard_local\""
+		fi
+	fi
+	if [ -n "$rmacs" ]; then
+		# Repeater shield uses pure-update :5554 so non-PS5 devices behind the repeater are never hijacked to jb-host
+		if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
+			echo "		$rep_match_v4 $dp counter redirect to :$DNS_V6_GUARD_PORT comment \"rep_force_dns\""
+			[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 $dp counter redirect to :$DNS_V6_GUARD_PORT comment \"rep_force_dns_v6\""
+		else
+			echo "		$rep_match_v4 $loc counter redirect to :$DNS_V6_GUARD_PORT comment \"rep_dns_local\""
+			[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 $loc counter redirect to :$DNS_V6_GUARD_PORT comment \"rep_dns_local_v6\""
+		fi
 	fi
 	if [ "$jb_on" = "1" ]; then
 		echo "		$match ip daddr @jb_router_ips tcp dport 80 counter redirect to :$jb_hp comment \"jb_http\""
 		echo "		$match ip daddr @jb_router_ips tcp dport 443 counter redirect to :$jb_hsp comment \"jb_https\""
 	fi
 	echo "	}"
-	# Filter prerouting at -170 runs before NAT (-160), fw4, and SSR Plus+
+	# Layer 2 (Filter prerouting at -170): strict external DNS drop, DoT/DoH console guard, and L3 update CDN shield
 	echo "	chain block {"
 	echo "		type filter hook prerouting priority -170; policy accept;"
 	if [ "$strict" = "1" ]; then
@@ -1237,32 +1419,15 @@ build_ruleset() {
 			[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter drop comment \"rep_dns_strict_v6\""
 		fi
 	elif [ "$(layer force_dns)" = "1" ]; then
-		if [ -z "$srvs" ] && [ "$jb_on" != "1" ]; then
-			echo "		$match_v4 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_pkts\""
-			if [ "$has_v6" = "1" ]; then
-				echo "		$match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_v6_pkts\""
-			else
-				echo "		iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_v6_lan_pkts\""
-			fi
-			if [ -n "$rmacs" ]; then
-				echo "		$rep_match_v4 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_pkts\""
-				[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_v6_pkts\""
-			fi
-		else
-			echo "		$match_v4 meta l4proto { tcp, udp } th dport 53 counter comment \"force_dns_pkts\""
-			if [ "$has_v6" = "1" ]; then
-				echo "		$match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_v6_pkts\""
-			else
-				echo "		iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"force_dns_v6_lan_pkts\""
-			fi
-			if [ -n "$rmacs" ]; then
-				if [ -z "$srvs" ]; then
-					echo "		$rep_match_v4 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_pkts\""
-				else
-					echo "		$rep_match_v4 meta l4proto { tcp, udp } th dport 53 counter comment \"rep_force_dns_pkts\""
-				fi
-				[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter comment \"rep_force_dns_v6_pkts\""
-			fi
+		echo "		$match_v4 meta l4proto { tcp, udp } th dport 53 counter comment \"force_dns_pkts\""
+		if [ "$has_v6" = "1" ]; then
+			echo "		$match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter comment \"force_dns_v6_pkts\""
+		elif [ "$v6_guard_on" = "1" ]; then
+			echo "		iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter comment \"force_dns_v6_lan_pkts\""
+		fi
+		if [ -n "$rmacs" ]; then
+			echo "		$rep_match_v4 meta l4proto { tcp, udp } th dport 53 counter comment \"rep_force_dns_pkts\""
+			[ "$has_v6" = "1" ] && echo "		$rep_match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter comment \"rep_force_dns_v6_pkts\""
 		fi
 	fi
 	if [ "$(layer block_dot)" = "1" ]; then
@@ -1291,15 +1456,23 @@ build_ruleset() {
 		fi
 	fi
 	echo "	}"
-	# Forward guard at -10: drops any leaked pre-existing external port-53 flow
-	# and immediately resets inbound packets of already-established L3 update downloads
+	# Layer 3 (Forward guard at -10): optional Pure LAN WAN cut, leaked external :53 drop, and inbound L3 update TCP RST
 	echo "	chain forward_guard {"
 	echo "		type filter hook forward priority -10; policy accept;"
+	if [ "$lan_only" = "1" ]; then
+		if [ "$mode" = "ip" ]; then
+			echo "		iifname @lan_if oifname != @lan_if ip saddr @console_ips counter drop comment \"lan_only_v4\""
+			echo "		iifname != @lan_if oifname @lan_if ip daddr @console_ips meta l4proto tcp counter reject with tcp reset comment \"lan_only_v4_in\""
+			echo "		iifname != @lan_if oifname @lan_if ip daddr @console_ips counter drop comment \"lan_only_v4_in_drop\""
+		elif [ "$mode" = "mac" ]; then
+			echo "		iifname @lan_if oifname != @lan_if ether saddr @consoles counter drop comment \"lan_only_mac\""
+		fi
+	fi
 	if [ "$(layer force_dns)" = "1" ] && [ "$strict" != "1" ]; then
 		echo "		$match_v4 meta l4proto { tcp, udp } th dport 53 counter drop comment \"force_dns_leak\""
 		if [ "$has_v6" = "1" ]; then
 			echo "		$match meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter drop comment \"force_dns_v6_leak\""
-		else
+		elif [ "$v6_guard_on" = "1" ]; then
 			echo "		iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter drop comment \"force_dns_v6_lan_leak\""
 		fi
 		if [ -n "$rmacs" ]; then
@@ -1348,12 +1521,23 @@ set_count() {
 }
 
 # ---------------------------------------------------------------- refresh --
+# Pure dedicated Sony update/download CDN hostnames safe for whole-LAN IPv6 @upd6 (zero shared web/Cloudflare CDN collateral)
+l3_v6_hosts() {
+	local p r d
+	for p in $PREFIXES; do for r in $REGIONS; do echo "${p}${r}01.ps5.update.playstation.net"; done; done
+	for d in $UPDATE_CDN_L3; do echo "$d"; done
+	if [ "$(cfg blocklist all)" = "all" ]; then
+		for d in $ALL_EXTRA_L3; do echo "$d"; done
+	fi
+}
+
 # hostnames whose IPs go into the L3 drop set: always the update servers;
 # in "all" mode also PSN domains + PS5 game/patch download CDNs (minus L3_SKIP and jb-host domains).
 l3_hosts() {
 	local p r d jb_on
 	jb_on="$(jb_enabled)"
 	for p in $PREFIXES; do for r in $REGIONS; do echo "${p}${r}01.ps5.update.playstation.net"; done; done
+	for d in $UPDATE_CDN_L3; do echo "$d"; done
 	if [ "$(cfg blocklist all)" = "all" ]; then
 		for d in $ALL_EXTRA_L3; do echo "$d"; done
 		effective_domains | grep -E '[a-z]' | while read -r d; do
@@ -1365,9 +1549,8 @@ l3_hosts() {
 	fi
 }
 
-resolve_updates() {
-	local tmp h srv t typed=0
-	tmp="$STATE_DIR/resolve.$$"
+resolve_updates_into() { # $1=tmp_dir
+	local tmp="$1" h srv t typed=0
 	mkdir -p "$tmp"
 	# QWRT / BusyBox nslookup compatibility: only use -type when supported
 	nslookup --help 2>&1 | grep -q -- '-type' && typed=1
@@ -1382,10 +1565,16 @@ resolve_updates() {
 					nslookup "$h" "$srv" 2>/dev/null
 				fi
 			done | awk '/^Server:/ { f = 0; next } /^Name:/ { f = 1; next }
-				f && /^Address/ { sub(/^Address[ 0-9]*:[ \t]*/, ""); split($0, a, " "); print a[1] }' > "$tmp/$h"
+				f && /^Address/ { sub(/^Address[ 0-9]*:[ \t]*/, ""); split($0, a, " "); print a[1] }
+				/has A(AAA)? address / { sub(/.*has A(AAA)? address[ \t]+/, ""); split($0, a, " "); print a[1] }' > "$tmp/$h"
 		) &
 	done
 	wait
+}
+
+resolve_updates() {
+	local tmp="$STATE_DIR/resolve.$$"
+	resolve_updates_into "$tmp"
 	cat "$tmp"/* 2>/dev/null | sort -u
 	rm -rf "$tmp"
 }
@@ -1438,7 +1627,7 @@ sync_consoles() {
 }
 
 do_refresh() {
-	local ips v4 v6
+	local tmp v4 v6 mode h
 	[ "$(cfg enabled 0)" = "1" ] || return 0
 	mkdir -p "$STATE_DIR"
 	if ! table_exists; then
@@ -1447,9 +1636,17 @@ do_refresh() {
 		sync_consoles
 	fi
 	[ "$(layer l3_block)" = "1" ] || return 0
-	ips="$(resolve_updates)"
-	v4="$(echo "$ips" | valid_ip4 | join_comma)"
-	v6="$(echo "$ips" | valid_ip6 | join_comma)"
+	mode="$(cfg mode ip)"
+	tmp="$STATE_DIR/resolve.$$"
+	resolve_updates_into "$tmp"
+	v4="$(cat "$tmp"/* 2>/dev/null | sort -u | valid_ip4 | join_comma)"
+	if [ "$mode" = "ip" ]; then
+		# In mode=ip, l3_v6_lan applies whole-LAN: restrict @upd6 strictly to pure Sony update/download CDN hosts (zero shared web/Cloudflare collateral)
+		v6="$({ for h in $(l3_v6_hosts | sort -u); do [ -r "$tmp/$h" ] && cat "$tmp/$h"; done; } | sort -u | valid_ip6 | join_comma)"
+	else
+		v6="$(cat "$tmp"/* 2>/dev/null | sort -u | valid_ip6 | join_comma)"
+	fi
+	rm -rf "$tmp"
 	if [ -z "$v4$v6" ]; then
 		log "refresh: could not resolve update servers, keeping previous list"
 		return 0
@@ -1534,8 +1731,9 @@ do_apply() {
 	command -v nft >/dev/null 2>&1 || { echo "nft not found" > "$STATE_DIR/error"; log "ERROR: nft not found"; return 1; }
 
 	mode="$(cfg mode ip)"
-	dns_sync 1
+	dns_sync 0
 	dns_forwarder_sync
+	dns_v6_guard_sync
 	jb_host_sync || true
 	active_macs | join_comma > "$STATE_DIR/consoles"
 	active_ips | join_comma > "$STATE_DIR/console_ips"
@@ -1577,9 +1775,10 @@ do_apply() {
 	return 0
 }
 
-do_stop() { # runtime only: remove nft table, persistence file, forwarder, and jb-host uhttpd
+do_stop() { # runtime only: remove nft table, persistence file, isolated DNS forwarders, and jb-host uhttpd
 	jb_host_stop
 	dns_forwarder_stop
+	dns_v6_guard_stop
 	rm -f "$FW4_PERSIST" "$FW4_PERSIST.tmp"
 	table_exists && nft delete table inet "$TABLE"
 	return 0
@@ -2575,13 +2774,13 @@ status_json() {
 				oc_has_dns_v4=1
 				oc_dns_v4_pkts="$(oc_chain_pkt_sum "$oc_dns_v4_lines" 'OpenClash DNS Hijack')"
 				oc_dns_v4_port="$(printf '%s\n' "$oc_dns_v4_lines" | oc_hijack_target_ports)"
-				case ",$oc_dns_v4_port," in *",$DNS_FWD_PORT,"*) oc_dns_v4_bad_port=1 ;; esac
+				case ",$oc_dns_v4_port," in *",$DNS_FWD_PORT,"*|*",$DNS_V6_GUARD_PORT,"*) oc_dns_v4_bad_port=1 ;; esac
 			fi
 			if [ -n "$oc_dns_v6_lines" ]; then
 				oc_has_dns_v6=1
 				oc_dns_v6_pkts="$(oc_chain_pkt_sum "$oc_dns_v6_lines" 'OpenClash DNS Hijack')"
 				oc_dns_v6_port="$(printf '%s\n' "$oc_dns_v6_lines" | oc_hijack_target_ports)"
-				case ",$oc_dns_v6_port," in *",$DNS_FWD_PORT,"*) oc_dns_v6_bad_port=1 ;; esac
+				case ",$oc_dns_v6_port," in *",$DNS_FWD_PORT,"*|*",$DNS_V6_GUARD_PORT,"*) oc_dns_v6_bad_port=1 ;; esac
 			fi
 			oc_byp_tcp_pkts="$(oc_chain_pkt_sum "$oc_ch_v4" '@lan_ac_black_ips')"
 			oc_byp_udp_pkts="$(oc_chain_pkt_sum "$oc_ch_m4" '@lan_ac_black_ips')"
@@ -2706,10 +2905,16 @@ EOF
 	# layers
 	local cnt fd_flows fd_pkts fd_disp fd_leak l3_v4_pkts l3_v6_pkts l3_pkts l3_v6_lan_loaded=0 l3_v6_rule_loaded=0 l3_v6_lan_shield=0
 	local rep_en rep_det rep_cfg rep_act rep_active=0 rep_clients=0 rep_fd_disp rep_pkts rep_m
-	local main_dp dns_sys_res="skipped" dns_sys_aaaa_res="skipped" dns_game_res="skipped"
+	local main_dp up_tgt dns_sys_res="skipped" dns_sys_aaaa_res="skipped" dns_game_res="skipped"
 	local sm dns_v6_rule="none" dns_v6_active=0 dns_v6_pkts=0 dns_v6_flows=0 dns_v6_leak=0
+	local v6_guard_run=0 main_clean=0 lan_only_en=0 lan_only_act=0 lan_only_pkts=0
+	local dns_probe_ip="127.0.0.1" dns_probe_port v6_probe_ip="127.0.0.1" v6_probe_port v6_aaaa_res="skipped"
 	main_dp="$(main_dns_port)"
+	up_tgt="$(upstream_dns_target)"
 	sm="$(strict_mode)"
+	lan_only_en="$(lan_only_mode)"
+	dns_v6_guard_running && v6_guard_run=1
+	main_dns_clean && main_clean=1
 	cnt="$(nft_counters)"
 	pk() { echo "$cnt" | awk -v c="$1" '$1 == c { s += $2 } END { print s + 0 }'; }
 	rep_en="$(cfg repeater_block 0)"
@@ -2717,7 +2922,7 @@ EOF
 	rep_cfg="$(configured_repeater_macs)"
 	rep_act="$(active_repeater_macs)"
 	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$rep_en" = "1" ] && [ "$mode" != "global" ] && [ -n "$rep_act" ]; then
-		echo "$cnt" | grep -qE '^rep_(force_dns|dns_strict|dot|doh4|l3_v4) ' && rep_active=1
+		echo "$cnt" | grep -qE '^rep_(force_dns|dns_local|dns_strict|dot|doh4|l3_v4) ' && rep_active=1
 	fi
 	rep_fd_disp="$(( $(pk rep_force_dns_pkts) + $(pk rep_force_dns_v6_pkts) ))"
 	[ "$(( $(pk rep_force_dns) + $(pk rep_force_dns_v6) ))" -gt "$rep_fd_disp" ] && rep_fd_disp="$(( $(pk rep_force_dns) + $(pk rep_force_dns_v6) ))"
@@ -2734,6 +2939,10 @@ EOF
 	l3_v4_pkts="$(( $(pk l3_v4) + $(pk rep_l3_v4) + $(pk l3_v4_in) + $(pk l3_v4_in_drop) ))"
 	l3_v6_pkts="$(( $(pk l3_v6) + $(pk rep_l3_v6) + $(pk l3_v6_in) + $(pk l3_v6_in_drop) + $(pk l3_v6_lan) + $(pk l3_v6_in_lan) + $(pk l3_v6_in_drop_lan) ))"
 	l3_pkts="$(( l3_v4_pkts + l3_v6_pkts ))"
+	if [ "$lan_only_en" = "1" ] && echo "$cnt" | grep -qE '^(lan_only_v4|lan_only_mac) '; then
+		lan_only_act=1
+	fi
+	lan_only_pkts="$(( $(pk lan_only_v4) + $(pk lan_only_v4_in) + $(pk lan_only_v4_in_drop) + $(pk lan_only_mac) ))"
 	echo "$cnt" | grep -q '^l3_v6_lan ' && l3_v6_lan_loaded=1
 	if [ "$mode" = "ip" ]; then
 		l3_v6_rule_loaded="$l3_v6_lan_loaded"
@@ -2748,6 +2957,10 @@ EOF
 			dns_v6_pkts="$(pk force_dns_v6_lan_pkts)"
 			[ "$dns_v6_flows" -gt "$dns_v6_pkts" ] && dns_v6_pkts="$dns_v6_flows"
 			dns_v6_leak="$(pk force_dns_v6_lan_leak)"
+		elif echo "$cnt" | grep -q '^dns_v6_guard_local '; then
+			dns_v6_rule="local_lan"
+			dns_v6_active=1
+			dns_v6_pkts="$(pk dns_v6_guard_local)"
 		fi
 	else
 		echo "$cnt" | grep -q '^l3_v6 ' && l3_v6_rule_loaded=1
@@ -2762,6 +2975,10 @@ EOF
 			dns_v6_pkts="$(( $(pk force_dns_v6_pkts) + $(pk rep_force_dns_v6_pkts) ))"
 			[ "$dns_v6_flows" -gt "$dns_v6_pkts" ] && dns_v6_pkts="$dns_v6_flows"
 			dns_v6_leak="$(( $(pk force_dns_v6_leak) + $(pk rep_force_dns_v6_leak) ))"
+		elif echo "$cnt" | grep -q '^dns_local_v6 '; then
+			dns_v6_rule="local"
+			dns_v6_active=1
+			dns_v6_pkts="$(pk dns_local_v6)"
 		fi
 	fi
 
@@ -2874,24 +3091,47 @@ EOF
 	json_add_object layers
 		json_add_object dns
 			json_add_boolean enabled "$(layer dns_block)"
-			local dns_present=0
+			local dns_present=0 dns_sink_act=0
 			dns_entry_present && dns_present=1
-			json_add_boolean active "$dns_present"
+			[ "$jb_dr" = "1" ] && dns_sink_act=1
+			[ "$dns_sink_act" = "1" ] || [ "$dns_present" = "1" ] && json_add_boolean active 1 || json_add_boolean active 0
+			dns_probe_port="$main_dp"; dns_probe_ip="127.0.0.1"
+			if [ "$jb_dr" = "1" ] && [ -n "$jb_lip" ]; then
+				dns_probe_port="$DNS_FWD_PORT"
+				dns_probe_ip="$jb_lip"
+			fi
+			v6_probe_port="$dns_probe_port"; v6_probe_ip="$dns_probe_ip"
+			if [ "$mode" = "ip" ] && [ "$v6_guard_run" = "1" ] && [ -n "$jb_lip" ]; then
+				v6_probe_port="$DNS_V6_GUARD_PORT"
+				v6_probe_ip="$jb_lip"
+			fi
 			if [ "$enabled" = "1" ] && [ "$(layer dns_block)" = "1" ]; then
-				dns_sys_res="$(dns_test_host "$TEST_HOST" "$main_dp")"
-				dns_sys_aaaa_res="$(dns_test_host_aaaa "$TEST_HOST" "$main_dp")"
+				dns_sys_res="$(dns_test_host "$TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
+				dns_sys_aaaa_res="$(dns_test_host_aaaa "$TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
+				if [ "$v6_probe_port" = "$dns_probe_port" ] && [ "$v6_probe_ip" = "$dns_probe_ip" ]; then
+					v6_aaaa_res="$dns_sys_aaaa_res"
+				else
+					v6_aaaa_res="$(dns_test_host_aaaa "$TEST_HOST" "$v6_probe_port" "$v6_probe_ip")"
+				fi
 				if [ "$(cfg blocklist all)" = "all" ]; then
-					dns_game_res="$(dns_test_host "$GAME_TEST_HOST" "$main_dp")"
+					dns_game_res="$(dns_test_host "$GAME_TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
 				fi
 			fi
 			json_add_int main_port "$main_dp"
+			json_add_int sinkhole_port "$DNS_FWD_PORT"
+			json_add_boolean sinkhole_running "$jb_dr"
+			json_add_int v6_guard_port "$DNS_V6_GUARD_PORT"
+			json_add_boolean v6_guard_running "$v6_guard_run"
+			json_add_string upstream_target "$up_tgt"
+			json_add_boolean main_dns_clean "$main_clean"
+			json_add_string probe_target "${dns_probe_ip}:${dns_probe_port}"
 			json_add_string test "$dns_sys_res"
 			json_add_string aaaa_test "$dns_sys_aaaa_res"
 			json_add_string game_test "$dns_game_res"
 		json_close_object
 		json_add_object force_dns
 			json_add_boolean enabled "$(layer force_dns)"
-			echo "$cnt" | grep -q '^force_dns ' && json_add_boolean active 1 || json_add_boolean active 0
+			echo "$cnt" | grep -qE '^(force_dns|dns_local) ' && json_add_boolean active 1 || json_add_boolean active 0
 			json_add_int packets "$fd_disp"
 			json_add_int flows "$fd_flows"
 			json_add_int leaked_dropped "$fd_leak"
@@ -2915,6 +3155,11 @@ EOF
 			json_add_int v4 "$(set_count doh4)"
 			json_add_int v6 "$(set_count doh6)"
 		json_close_object
+		json_add_object lan_only
+			json_add_boolean enabled "$lan_only_en"
+			json_add_boolean active "$lan_only_act"
+			json_add_int packets "$lan_only_pkts"
+		json_close_object
 		json_add_object l3
 			json_add_boolean enabled "$(layer l3_block)"
 			local l3_loaded=0
@@ -2930,6 +3175,7 @@ EOF
 			json_add_int v4 "$m4"
 			json_add_int v6 "$m6"
 			json_add_boolean v6_lan_shield "$l3_v6_lan_shield"
+			[ "$mode" = "ip" ] && json_add_boolean v6_pure_updates 1 || json_add_boolean v6_pure_updates 0
 			json_add_int refreshed "$(cat "$STATE_DIR/refreshed" 2>/dev/null || echo 0)"
 			json_add_int interval "$(interval)"
 		json_close_object
@@ -2991,9 +3237,13 @@ EOF
 			if [ "$oc_dns_v4_bad_port" = "1" ] || [ "$oc_dns_v6_bad_port" = "1" ]; then
 				oc_dns_coop="port_collision"
 			elif [ "$oc_dns_redir" = "2" ]; then
-				oc_dns_coop="bypass_risk"
+				if [ "$dns_sink_act" = "1" ] && [ "$dns_sys_res" = "blocked" ]; then
+					oc_dns_coop="ok"
+				else
+					oc_dns_coop="bypass_risk"
+				fi
 			elif [ "$oc_dns_redir" = "1" ]; then
-				if [ "$dns_present" = "1" ] && [ "$dns_sys_res" = "blocked" ]; then
+				if { [ "$dns_sink_act" = "1" ] || [ "$dns_present" = "1" ]; } && [ "$dns_sys_res" = "blocked" ]; then
 					oc_dns_coop="ok"
 				else
 					oc_dns_coop="check"
@@ -3022,11 +3272,11 @@ EOF
 		ipv6_overall="off"
 	elif [ "$oc_run" = "1" ] && { [ "$oc_v6_hijack_ok" != "1" ] || [ "$oc_v4_hijack_ok" != "1" ]; }; then
 		ipv6_overall="bad"
-	elif [ "$dns_sys_aaaa_res" = "resolves" ] || [ "$dns_sys_aaaa_res" = "nodata" ]; then
+	elif [ "$v6_aaaa_res" = "resolves" ] || [ "$v6_aaaa_res" = "nodata" ]; then
 		ipv6_overall="bad"
 	elif [ "$lan_v6_on" = "0" ] && [ "$oc_v6_en" = "0" ]; then
 		ipv6_overall="ipv4_only"
-	elif [ "$dns_sys_aaaa_res" = "blocked" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
+	elif [ "$v6_aaaa_res" = "blocked" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
 		ipv6_overall="ok"
 	else
 		ipv6_overall="warn"
@@ -3038,7 +3288,11 @@ EOF
 		json_add_string lan_dhcpv6 "${lan_dv6_st:-disabled}"
 		json_add_boolean lan_dual_stack "$lan_v6_on"
 		json_add_int main_dns_port "$main_dp"
-		json_add_string aaaa_test "$dns_sys_aaaa_res"
+		json_add_int sinkhole_port "$v6_probe_port"
+		json_add_string sinkhole_ip "$v6_probe_ip"
+		json_add_boolean v6_guard_running "$v6_guard_run"
+		json_add_boolean main_dns_clean "$main_clean"
+		json_add_string aaaa_test "$v6_aaaa_res"
 		json_add_string dns_v6_rule "$dns_v6_rule"
 		json_add_boolean dns_v6_active "$dns_v6_active"
 		json_add_int dns_v6_packets "$dns_v6_pkts"
@@ -3046,6 +3300,7 @@ EOF
 		json_add_boolean l3_v6_rule_loaded "$l3_v6_rule_loaded"
 		[ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ] && json_add_boolean l3_v6_active 1 || json_add_boolean l3_v6_active 0
 		json_add_string l3_v6_scope "$([ "$mode" = "ip" ] && echo lan || echo "$mode")"
+		[ "$mode" = "ip" ] && json_add_boolean l3_v6_pure_updates 1 || json_add_boolean l3_v6_pure_updates 0
 		json_add_int l3_v6_count "$m6"
 		json_add_int l3_v6_packets "$l3_v6_pkts"
 		json_add_boolean oc_running "$oc_run"
@@ -3154,13 +3409,13 @@ EOF
 		for wip in $ssr_proxied; do
 			json_add_string "" "ssr_console_proxied:$wip"
 		done
-		if [ "$lan_v6_on" = "1" ] && { [ "$dns_sys_aaaa_res" = "resolves" ] || [ "$dns_sys_aaaa_res" = "nodata" ]; }; then
+		if [ "$lan_v6_on" = "1" ] && { [ "$v6_aaaa_res" = "resolves" ] || [ "$v6_aaaa_res" = "nodata" ]; }; then
 			json_add_string "" "ipv6_aaaa_not_blocked"
 		fi
 		if [ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ]; then
 			json_add_string "" "ip_mode_ipv6_lan"
 		fi
-		[ "$(layer dns_block)" = "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
+		[ "$(layer dns_block)" = "1" ] && [ "$dns_sink_act" != "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
 		[ "$(layer l3_block)" = "1" ] && [ "$applied" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_string "" "l3_empty"
 		if [ "$jb_en" = "1" ]; then
 			[ "$jb_rt_ok" != "1" ] && json_add_string "" "jb_host_root_missing:$jb_rt"
@@ -3986,8 +4241,8 @@ diag_listener_lines() {
 					break
 				}
 			}
-			if (local_addr ~ /:(53|5553)$/) {
-				addr = local_addr; sub(/:(53|5553)$/, "", addr)
+			if (local_addr ~ /:(53|5553|5554)$/) {
+				addr = local_addr; sub(/:(53|5553|5554)$/, "", addr)
 				port = local_addr; sub(/^.*:/, "", port)
 				if (addr == "*" || addr == "[::]") addr = "[::]"
 				else if (addr ~ /:/ && addr !~ /^\[/) addr = "[" addr "]"
@@ -3998,8 +4253,8 @@ diag_listener_lines() {
 		raw="$(netstat -tulnp 2>/dev/null | awk '
 		NR > 2 {
 			proto = $1; local_addr = $4; prog = $NF
-			if (local_addr ~ /:(53|5553)$/) {
-				addr = local_addr; sub(/:(53|5553)$/, "", addr)
+			if (local_addr ~ /:(53|5553|5554)$/) {
+				addr = local_addr; sub(/:(53|5553|5554)$/, "", addr)
 				port = local_addr; sub(/^.*:/, "", port)
 				if (addr ~ /:/ && addr !~ /^\[/) addr = "[" addr "]"
 				sub(/^[0-9]+\//, "", prog)
@@ -4011,7 +4266,7 @@ diag_listener_lines() {
 	fi
 	if [ -n "$raw" ]; then
 		printf '%s\n' "$raw" | sanitize_diag_text | sort -u | awk '
-			/:5553 / { hi[++nh] = $0; next }
+			/:555[34] / { hi[++nh] = $0; next }
 			{ lo[++nl] = $0 }
 			END {
 				for (i = 1; i <= nh; i++) print hi[i]
@@ -4119,7 +4374,7 @@ diag_report() {
 	local has_fw4 nft_ver has_uhttpd tls_lib ssl_ver dnsm_ver ns_var nc_var fetch_tools
 	local uci_dns_port main_dp fo fo_hw ecm_st tbls oc_st ssr_st
 	local st_en st_mode st_app st_per jb_en jb_act jb_mode jb_pmode jb_rdy
-	local v6_ov v6_aaaa v6_mp v6_dr v6_da v6_dp v6_dl v6_l3s v6_l3a v6_u6 v6_oc4 v6_oc6
+	local v6_ov v6_aaaa v6_sp v6_dr v6_da v6_dp v6_dl v6_l3s v6_l3a v6_u6 v6_oc4 v6_oc6
 	local warns last_err nft_dump set_summary log_lines c_line c_summary="" c_total=0 c_act=0
 
 	st="$(status_json)"
@@ -4195,7 +4450,8 @@ diag_report() {
 
 	v6_ov="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.overall')"
 	v6_aaaa="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.aaaa_test')"
-	v6_mp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.main_dns_port')"
+	v6_sp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.sinkhole_port')"
+	[ -n "$v6_sp" ] || v6_sp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.main_dns_port')"
 	v6_dr="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_rule')"
 	v6_da="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_active')"
 	v6_dp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_packets')"
@@ -4250,17 +4506,18 @@ EOF
 		echo "- dnsmasq=$dnsm_ver | nslookup=$ns_var | nc=$nc_var | pkgmgr=$pm | fetch=$fetch_tools"
 		echo ""
 		echo "## 3. DNS / Network / Coexisting Plugins (No Secrets)"
-		echo "- Main DNS port: uci=${uci_dns_port:-unset} effective=$main_dp | LAN IPv6: ra=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_ra') dhcpv6=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_dhcpv6')"
+		echo "- Main DNS port: uci=${uci_dns_port:-unset} effective=$main_dp | Upstream auto: $(upstream_dns_target) | Main dnsmasq clean: $(main_dns_clean && echo yes || echo no)"
+		echo "- LAN IPv6: ra=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_ra') dhcpv6=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_dhcpv6') | Sinkhole :$DNS_FWD_PORT=$(dns_forwarder_running && echo up || echo down) | v6-guard :$DNS_V6_GUARD_PORT=$(dns_v6_guard_running && echo up || echo down)"
 		echo "- Offload: flow_offloading=${fo:-0} flow_offloading_hw=${fo_hw:-0} qca_ecm=$ecm_st"
-		echo "- Listeners (:53 / :5553):"
+		echo "- Listeners (:53 / :5553 / :5554):"
 		diag_listener_lines | while IFS= read -r l; do [ -n "$l" ] && echo "  - $l"; done
 		echo "- OpenClash: $oc_st"
 		echo "- Other Plugins: PassWall=$(diag_plugin_state passwall "$tbls") PassWall2=$(diag_plugin_state passwall2 "$tbls") HomeProxy=$(diag_plugin_state homeproxy "$tbls") Nikki/Mihomo=$(diag_plugin_state nikki "$tbls") SSR+=$ssr_st AdGuardHome=$(diag_plugin_state adguardhome "$tbls") SmartDNS=$(diag_plugin_state smartdns "$tbls") MosDNS=$(diag_plugin_state mosdns "$tbls")"
 		echo ""
 		echo "## 4. ps5block Runtime, IPv6 Check & Recent Logs"
-		echo "- State: enabled=$st_en mode=$st_mode applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy)"
+		echo "- State: enabled=$st_en mode=$st_mode lan_only=$(lan_only_mode) applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy)"
 		echo "- Consoles (OUI-masked): total=$c_total active=$c_act [${c_summary:-none}]"
-		echo "- IPv6 Check: overall=$v6_ov aaaa=$v6_aaaa(:${v6_mp:-53}) dns_v6=$v6_dr(active=$v6_da,pkts=$v6_dp,leak=$v6_dl) l3_v6=$v6_l3s(active=$v6_l3a,upd6=$v6_u6) oc_v4_ok=$v6_oc4 oc_v6_ok=$v6_oc6"
+		echo "- IPv6 Check: overall=$v6_ov aaaa=$v6_aaaa(:${v6_sp:-5554}) dns_v6=$v6_dr(active=$v6_da,pkts=$v6_dp,leak=$v6_dl) l3_v6=$v6_l3s(active=$v6_l3a,upd6=$v6_u6) oc_v4_ok=$v6_oc4 oc_v6_ok=$v6_oc6"
 		echo "- Warnings: ${warns:-none}"
 		echo "- Last Error: ${last_err:-none}"
 		echo "- nft inet $TABLE sets: $set_summary"
@@ -4306,6 +4563,7 @@ ps5block $VERSION - PlayStation 5 update blocker (QWRT / OpenClash edition)
 Usage: ps5block <command>
   enable | disable                turn blocking on/off
   mode <ip|mac|global>            block by console IP, console MAC, or whole LAN
+  lan-only <on|off>               cut all console WAN egress (keep router jb-host & LAN PCs)
   repeater-block <on|off>         temporarily block updates for all devices behind repeater(s)
   jb-host <on|off>                toggle local transparent jailbreak host (ElNino + Relapse)
   jb-regen-cert                   regenerate self-signed TLS cert for jb-host HTTPS (:18443)
@@ -4349,6 +4607,7 @@ case "$cmd" in
 	enable)        uci set ps5block.main.enabled=1; uci commit ps5block; with_lock do_apply ;;
 	disable)       uci set ps5block.main.enabled=0; uci commit ps5block; with_lock do_apply ;;
 	mode)          case "$1" in ip|mac|global) uci set ps5block.main.mode="$1"; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
+	lan-only)      case "$1" in 1|on|true) uci set ps5block.main.lan_only=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.lan_only=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
 	repeater-block) case "$1" in 1|on|true) uci set ps5block.main.repeater_block=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.repeater_block=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
 	jb-host)       case "$1" in 1|on|true) uci set ps5block.main.jb_host_enabled=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.jb_host_enabled=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
 	jb-regen-cert) with_lock jb_ensure_cert 1 "$(lan_primary_ip)" && with_lock jb_host_sync ;;
@@ -4388,7 +4647,10 @@ case "$cmd" in
 	sync)          with_lock sync_consoles ;;
 	ruleset)       build_ruleset ;;
 	dns-forwarder-conf) dns_forwarder_conf ;;
+	dns-v6-guard-conf)  dns_v6_guard_conf ;;
+	upstream-dns)  upstream_dns_target ;;
 	l3-hosts)      l3_hosts ;;
+	l3-v6-hosts)   l3_v6_hosts ;;
 	version)       echo "$VERSION" ;;
 	*)             usage; [ -z "$cmd" ] || [ "$cmd" = "help" ] || exit 1 ;;
 esac

@@ -14,7 +14,7 @@
 				"/tmp/ps5block-payload/*": [ "write" ]
 			},
 			"ubus": {
-				"ps5block": [ "apply", "refresh", "flush_offload", "toggle", "repeater_block", "jb_toggle", "jb_regen_cert", "console", "payload", "payload_prepare", "jb_payload_save", "jb_payload_delete", "jb_payload_send", "pldmgr_ensure_zh", "pldmgr_ensure_ftp", "extra_send", "update_start" ]
+				"ps5block": [ "apply", "refresh", "flush_offload", "toggle", "lan_only", "repeater_block", "jb_toggle", "jb_regen_cert", "console", "payload", "payload_prepare", "jb_payload_save", "jb_payload_delete", "jb_payload_send", "pldmgr_ensure_zh", "pldmgr_ensure_ftp", "extra_send", "update_start" ]
 			},
 			"uci": [ "ps5block" ]
 		}

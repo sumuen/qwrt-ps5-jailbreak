@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.3": (
+        "三层正交 DNS 架构减法重构（双栈 :5553 隔离解析、零污染主 dnsmasq、智能上游自动适配 OpenClash/AdGuardHome/SmartDNS/MosDNS/Nikki、mode=ip 独立纯更新 IPv6 :5554 盾、@upd6 移出共享 CDN 去误伤、一键纯局域网断外网模式）与 LuCI 网络诊断页重设计。",
+        "Three-layer orthogonal DNS refactor (dual-stack :5553 sinkhole, zero main dnsmasq pollution, smart upstream auto-detection for OpenClash/AdGuardHome/SmartDNS/MosDNS/Nikki, isolated :5554 update-only IPv6 guard, pure-update @upd6 without shared CDN collateral, one-click LAN-only mode) and redesigned LuCI Diagnostics page.",
+    ),
     "2.3.2": (
         "新增系统诊断一键脱敏报告导出（公网 IP/MAC 自动脱敏、非 HTTPS 兼容复制）与 LuCI 自动检查/一键后台验签更新（区分标准包与 -core 精简包、防 rpcd 重启断流）。",
         "Added one-click sanitized diagnostic report export (public IP/MAC scrubbing, HTTP-safe copy) and LuCI update check with detached SHA-256 verified background upgrade (standard vs -core aware).",

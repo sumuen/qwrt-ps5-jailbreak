@@ -8,20 +8,23 @@ config ps5block 'main'
 	option autodetect '1'
 	list lan_iface 'lan'
 
-	# Layer 1: dnsmasq answers NXDOMAIN for update domains (always network-wide)
+	# Layer 1: isolated dual-stack DNS sinkhole (:5553 for consoles, :5554 pure-update IPv6 guard in ip mode)
+	# Never pollutes router main dnsmasq (/etc/config/dhcp), preserving non-PS5 access & AGH/SmartDNS/MosDNS/OpenClash compatibility
 	option dns_block '1'
 
 	# Layers for console modes ("ip" / "mac")
 	option force_dns '1'
 	# 1 - drop external DNS requests directly instead of redirecting them to router
-	# 0 - redirect external port-53 DNS to router (and drop any leaked forwarded DNS)
+	# 0 - redirect external port-53 DNS to isolated sinkhole (and drop any leaked forwarded DNS)
 	option dns_strict '0'
-	# force the console's DNS onto specific server(s) instead of the router's
-	# default dnsmasq (empty = router). Queries for blocked domains are still blocked.
+	# force the console's DNS onto specific server(s) instead of auto-detected router upstream
+	# (empty = auto-detect active router DNS / OpenClash / AdGuardHome / SmartDNS / MosDNS).
 	#list dns_server '1.1.1.1'
 	option block_dot '1'
 	option block_doh '1'
 	option l3_block '1'
+	# Optional (opt-in, default 0): Pure LAN mode — cut all console WAN egress while keeping router jb-host & LAN PC (FTP/Payload) access
+	option lan_only '0'
 
 	# Layers for "global" mode (every LAN client) - safer defaults
 	option global_force_dns '1'

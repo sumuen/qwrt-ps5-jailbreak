@@ -13,6 +13,7 @@ var callApply = rpc.declare({ object: 'ps5block', method: 'apply', expect: { '':
 var callRefresh = rpc.declare({ object: 'ps5block', method: 'refresh', expect: { '': {} } });
 var callFlushOffload = rpc.declare({ object: 'ps5block', method: 'flush_offload', expect: { '': {} } });
 var callToggle = rpc.declare({ object: 'ps5block', method: 'toggle', params: [ 'enabled' ], expect: { '': {} } });
+var callLanOnly = rpc.declare({ object: 'ps5block', method: 'lan_only', params: [ 'enabled' ], expect: { '': {} } });
 var callRepeaterBlock = rpc.declare({ object: 'ps5block', method: 'repeater_block', params: [ 'enabled' ], expect: { '': {} } });
 var callJbToggle = rpc.declare({ object: 'ps5block', method: 'jb_toggle', params: [ 'enabled' ], expect: { '': {} } });
 var callJbRegenCert = rpc.declare({ object: 'ps5block', method: 'jb_regen_cert', expect: { '': {} } });
@@ -82,7 +83,22 @@ var PAGE_CSS = [
 	'.ps5jb-upd-log { max-height: 180px; overflow: auto; font-family: monospace; font-size: 12px; line-height: 1.4; padding: 8px 10px; margin: 8px 0 0; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: rgba(128,128,128,.06); white-space: pre-wrap; word-break: break-word; }',
 	'.ps5jb-progress-track { width: 100%; height: 8px; border-radius: 4px; background: rgba(128,128,128,.2); overflow: hidden; margin-top: 8px; }',
 	'.ps5jb-progress-bar { height: 100%; border-radius: 4px; background: #1565c0; transition: width .25s ease; }',
-	'@media (max-width: 640px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } }'
+	'.ps5jb-diag-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }',
+	'.ps5jb-diag-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid rgba(128,128,128,.22); }',
+	'.ps5jb-diag-head h3 { margin: 0; font-size: 1.06em; }',
+	'.ps5jb-diag-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }',
+	'.ps5jb-diag-table .tr { border-bottom: 1px solid rgba(128,128,128,.16); }',
+	'.ps5jb-diag-table .tr:last-child { border-bottom: none; }',
+	'.ps5jb-diag-table .th, .ps5jb-diag-table .td { text-align: left !important; vertical-align: top; padding: 9px 10px; line-height: 1.48; }',
+	'.ps5jb-diag-table .ps5jb-col-key { width: 24%; font-weight: 600; }',
+	'.ps5jb-diag-table .ps5jb-col-state { width: 16%; white-space: nowrap; }',
+	'.ps5jb-diag-table .ps5jb-col-detail { width: 60%; word-break: break-word; overflow-wrap: anywhere; }',
+	'.ps5jb-code-wrap { display: inline-block; max-width: 100%; word-break: break-word; overflow-wrap: anywhere; white-space: normal; }',
+	'.ps5jb-domain-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }',
+	'.ps5jb-subline { opacity: .82; font-size: 90%; margin-top: 3px; word-break: break-word; overflow-wrap: anywhere; }',
+	'.ps5jb-badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }',
+	'.ps5jb-comp-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .92em; }',
+	'@media (max-width: 720px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } .ps5jb-diag-table { table-layout: auto; } .ps5jb-diag-table .ps5jb-col-key { width: auto; } .ps5jb-diag-table .ps5jb-col-state { width: auto; } .ps5jb-diag-table .ps5jb-col-detail { width: auto; } }'
 ].join('\n');
 
 /* HTTP LAN-safe clipboard copy: uses navigator.clipboard on HTTPS and falls back to execCommand('copy') over plain HTTP. */
@@ -310,7 +326,7 @@ function warningText(code) {
 	case 'openclash_dns_port_collision':
 		return _('OpenClash %s DNS hijack is pointing to PS5-only port :%s instead of the router main DNS. Re-apply ps5block rules and restart OpenClash.').format(arg1 || 'IPv4/IPv6', arg2 || '5553');
 	case 'ipv6_aaaa_not_blocked':
-		return _('Main router DNS did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Diagnostics.');
+		return _('Isolated DNS sinkhole did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Diagnostics.');
 	case 'openclash_bypass_not_loaded':
 		return _('Console %s is configured in OpenClash bypass but not yet loaded. Reload OpenClash to apply.').format(arg1);
 	case 'openclash_fakeip_console':
@@ -322,7 +338,7 @@ function warningText(code) {
 	case 'ip_mode_ipv6_lan':
 		return _('LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Diagnostics.');
 	case 'dns_missing':
-		return _('DNS block rules are missing from dnsmasq. Click "Re-apply rules" in Diagnostics.');
+		return _('Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Diagnostics.');
 	case 'l3_empty':
 		return _('Update server IP list is empty. Refresh the list in Diagnostics.');
 	case 'jb_host_root_missing':
@@ -343,9 +359,9 @@ function hookChip(text, active, accent) {
 
 function statusRow(title, stateBadge, lines) {
 	return E('tr', { 'class': 'tr' }, [
-		E('td', { 'class': 'td', 'style': 'width:24%' }, E('strong', {}, title)),
-		E('td', { 'class': 'td', 'style': 'width:15%' }, stateBadge),
-		E('td', { 'class': 'td' }, lines)
+		E('td', { 'class': 'td ps5jb-col-key' }, E('strong', {}, title)),
+		E('td', { 'class': 'td ps5jb-col-state' }, stateBadge),
+		E('td', { 'class': 'td ps5jb-col-detail' }, lines)
 	]);
 }
 
@@ -357,11 +373,11 @@ function layerRow(name, desc, l, details) {
 	else state = badge('bad', _('Not loaded'));
 
 	return E('tr', { 'class': 'tr' }, [
-		E('td', { 'class': 'td', 'style': 'width:24%' }, E('strong', {}, name)),
-		E('td', { 'class': 'td', 'style': 'width:14%' }, state),
-		E('td', { 'class': 'td' }, [
+		E('td', { 'class': 'td ps5jb-col-key' }, E('strong', {}, name)),
+		E('td', { 'class': 'td ps5jb-col-state' }, state),
+		E('td', { 'class': 'td ps5jb-col-detail' }, [
 			E('div', {}, desc),
-			details ? E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, Array.isArray(details) ? details : [ details ]) : ''
+			details ? E('div', { 'class': 'ps5jb-subline' }, Array.isArray(details) ? details : [ details ]) : ''
 		])
 	]);
 }
@@ -998,6 +1014,8 @@ return view.extend({
 		}
 		if (st.enabled && !global && R.active)
 			pills.push(pill('warn', _('Repeater shield'), _('Active')));
+		if (st.enabled && !global && st.layers && st.layers.lan_only && st.layers.lan_only.active)
+			pills.push(pill('info', _('Pure LAN'), _('WAN cut')));
 		if (this.updateCheckData && this.updateCheckData.result === 0 && this.updateCheckData.update_available)
 			pills.push(pill('info', _('Update'), 'v' + this.updateCheckData.latest_version));
 
@@ -1226,10 +1244,12 @@ return view.extend({
 				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed')) : badge('off', _('Skipped')))));
 
 			var v6RuleLabels = {
-				redirect_lan: _('LAN redirect (force_dns_v6_lan)'),
-				strict_lan: _('LAN strict drop (dns_strict_v6_lan)'),
-				redirect: _('Console redirect (force_dns_v6)'),
-				strict: _('Console strict drop (dns_strict_v6)'),
+				redirect_lan: _('LAN IPv6 → :5554 update-only guard (zero non-PS5 impact)'),
+				local_lan: _('LAN local IPv6 → :5554 update-only guard'),
+				strict_lan: _('LAN strict drop (dns_strict_v6_lan) + local :5554'),
+				redirect: _('Console IPv6 → :5553 isolated sinkhole'),
+				local: _('Console local IPv6 → :5553 isolated sinkhole'),
+				strict: _('Console strict drop (dns_strict_v6) + local :5553'),
 				none: _('Not configured')
 			};
 			var v6RuleLabel = v6RuleLabels[v6.dns_v6_rule] || v6RuleLabels.none;
@@ -1247,9 +1267,12 @@ return view.extend({
 				: (v6.l3_v6_active ? badge('ok', _('Active'))
 				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded')))));
 			var l3RuleName = v6.l3_v6_scope === 'lan' ? 'l3_v6_lan' : 'l3_v6';
-			var v6L3Lines = [
-				E('div', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
+			var v6L3Header = [
+				E('span', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
 			];
+			if (v6.l3_v6_pure_updates)
+				v6L3Header.push(' ', badge('ok', _('Update-only CDN')));
+			var v6L3Lines = [ E('div', {}, v6L3Header) ];
 			if (v6.oc_running) {
 				if (!v6.oc_v4_hijack_ok) {
 					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
@@ -1261,30 +1284,41 @@ return view.extend({
 						badge('bad', _('OpenClash IPv6 hijack → :%s (Collision!)').format(v6.oc_v6_hijack_port || '5553'))
 					]));
 				} else if (v6.oc_v6_hijack) {
-					v6L3Lines.push(E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:2px' },
+					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
 						_('OpenClash IPv6 hijack target: :%s (not :5553, OK)').format(v6.oc_v6_hijack_port || '53')));
 				} else {
-					v6L3Lines.push(E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:2px' },
+					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
 						_('OpenClash IPv6 hijack: none (OK)')));
 				}
 			} else {
-				v6L3Lines.push(E('div', { 'style': 'opacity:.75;font-size:90%;margin-top:2px' },
+				v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
 					_('OpenClash not running (no DNS hijack conflict)')));
 			}
 
-			var v6Table = E('table', { 'class': 'table', 'style': 'margin-top:8px' }, [
+			var v6SinkIp = v6.sinkhole_ip || '127.0.0.1';
+			var v6SinkPort = v6.sinkhole_port || v6.main_dns_port || 53;
+			var v6AaaaDetail = [
+				E('div', {}, _('Local probe %s:%d · %s').format(v6SinkIp, v6SinkPort, 'dus01.ps5.update.playstation.net'))
+			];
+			if (v6.main_dns_clean) {
+				v6AaaaDetail.push(E('div', { 'class': 'ps5jb-badge-row' }, [
+					badge('ok', _('Main dnsmasq zero-pollution'))
+				]));
+			}
+
+			var v6Table = E('table', { 'class': 'table ps5jb-diag-table', 'style': 'margin-top:8px' }, [
 				statusRow(
 					_('1. LAN IPv6 dual-stack'),
 					v6.lan_dual_stack ? badge('info', _('Dual-stack on')) : badge('off', _('IPv4 only')),
 					[ E('div', {}, _('RA: %s · DHCPv6: %s').format(v6.lan_ra || 'disabled', v6.lan_dhcpv6 || 'disabled')) ]
 				),
 				statusRow(
-					_('2. Main dnsmasq AAAA block'),
+					_('2. Isolated DNS AAAA block'),
 					aaaaBadge,
-					[ E('div', {}, _('Local query 127.0.0.1:%d · %s').format(v6.main_dns_port || 53, 'dus01.ps5.update.playstation.net')) ]
+					v6AaaaDetail
 				),
 				statusRow(
-					_('3. LAN external IPv6 :53 guard'),
+					_('3. LAN IPv6 :53 guard'),
 					v6DnsBadge,
 					[ E('div', {}, v6DnsDetail) ]
 				),
@@ -1689,6 +1723,7 @@ return view.extend({
 			return E('div', {});
 
 		var L = st.layers || {}, R = st.repeater_shield || {}, jb = st.jb_host || {}, I = st.integrations || {};
+		var dnsL = L.dns || {}, lanOnlyL = L.lan_only || {};
 		var oc = I.openclash || {}, ssr = I.ssrplus || {}, ecm = I.qca_ecm || {};
 		var global = st.mode === 'global';
 		var showProxyDiag = uci.get('ps5block', 'main', 'show_proxy_diag') === '1';
@@ -1703,63 +1738,38 @@ return view.extend({
 			});
 		}
 
-		/* ---- 1. Jailbreak host runtime details ---- */
+		/* ---- 0. Diagnostics Architecture Summary & Quick Operations Toolbar ---- */
 		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
 		var jbHttpPort = jb.http_port || 18080;
 		var jbHttpsPort = jb.https_port || 18443;
-		var jbDnsPort = jb.dns_port || 5553;
+		var jbDnsPort = dnsL.sinkhole_port || jb.dns_port || 5553;
+		var v6GuardPort = dnsL.v6_guard_port || 5554;
+		var upstreamTarget = dnsL.upstream_target || ('127.0.0.1#' + (dnsL.main_port || 53));
 		var jbPreviewUrl = 'http://' + jbLanIp + ':' + jbHttpPort + '/';
-		var jbDomainsText = (jb.domains && jb.domains.length)
-			? jb.domains.join(', ')
-			: 'manuals.playstation.net, support.playstation.com, www.playstation.com, relapse.home.arpa, ena.net.playstation.net';
+		var jbDomains = (jb.domains && jb.domains.length)
+			? jb.domains
+			: [ 'manuals.playstation.net', 'support.playstation.com', 'www.playstation.com', 'relapse.home.arpa', 'ena.net.playstation.net' ];
 
-		var jbTable = E('table', { 'class': 'table' }, [
-			statusRow(_('Services & entry mode'), !jb.enabled ? badge('off', _('Off')) : (jb.active ? badge('ok', _('Active')) : badge('bad', _('Not loaded'))), [
-				E('div', {}, _('Mode: %s · LAN IP: %s').format(jbModeLabel(jb.mode), jbLanIp)),
-				E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' },
-					_('HTTP :%d (%s) · HTTPS :%d (%s) · PS5 DNS :%d (%s)').format(
-						jbHttpPort, jb.http_running ? _('running') : _('stopped'),
-						jbHttpsPort, jb.https_running ? _('running') : _('stopped'),
-						jbDnsPort, jb.dns_running ? _('running') : _('stopped')
-					))
-			]),
-			statusRow(_('Static assets'), jb.root_ready ? badge('ok', _('Ready')) : badge('bad', _('Missing')), [
-				E('div', {}, E('code', {}, jb.root || '/usr/share/ps5block/jb-host/www'))
-			]),
-			statusRow(
-				_('Post-jailbreak autoload'),
-				jb.payload_mode === 'router_dir'
-					? ((jb.payload_count || 0) > 0 ? badge('ok', _('Router folder')) : badge('warn', _('Folder empty')))
-					: badge('info', _('Built-in loader')),
-				[
-					E('div', {}, _('Mode: %s · Files: %d · Cooldown: %d ms').format(
-						jbPayloadModeLabel(jb.payload_mode),
-						jb.payload_count || 0,
-						jb.payload_delay_ms !== undefined ? jb.payload_delay_ms : 20000
-					)),
-					E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
-						_('Folder: '), E('code', {}, jb.payload_dir || '/etc/ps5block/payloads')
-					])
-				]
-			),
-			statusRow(_('Self-signed TLS'), jb.cert_valid ? badge('ok', _('Valid')) : badge(jb.enabled ? 'warn' : 'off', _('Not generated')), [
-				E('div', {}, [
-					E('code', {}, jb.cert_file || '/etc/ps5block/jb-host.crt'),
-					jb.cert_expiry ? (' · ' + _('Expires: %s').format(jb.cert_expiry)) : ''
-				]),
-				E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' },
-					_('HTTPS :%d redirects to %s over HTTP so PS5 WebKit and elfldr load payloads without TLS errors.').format(jbHttpsPort, jbPreviewUrl))
-			]),
-			statusRow(_('Transparent redirect'), (st.enabled && jb.enabled && jb.active) ? badge('ok', _('Active')) : badge('off', _('Off')), [
-				E('div', {}, _('Hits: HTTP :80→:%d (%d) · HTTPS :443→:%d (%d)').format(
-					jbHttpPort, jb.http_packets || 0, jbHttpsPort, jb.https_packets || 0)),
-				E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
-					_('PS5-only domains (5): '), E('code', {}, jbDomainsText)
-				])
-			])
-		]);
+		var archPills = [
+			pill(st.applied ? 'ok' : 'bad', _('Kernel hook'), st.applied ? '-170 / -160' : _('Not loaded')),
+			pill(dnsL.sinkhole_running ? 'ok' : (st.enabled ? 'warn' : 'off'), _('PS5 DNS :%d').format(jbDnsPort), dnsL.sinkhole_running ? _('Dual-stack') : _('stopped')),
+			pill(dnsL.main_dns_clean ? 'ok' : 'warn', _('Main dnsmasq'), dnsL.main_dns_clean ? _('Zero-pollution') : _('Legacy entries'))
+		];
+		if (st.mode === 'ip') {
+			archPills.push(pill(dnsL.v6_guard_running ? 'ok' : (st.enabled ? 'warn' : 'off'),
+				_('IPv6 guard :%d').format(v6GuardPort), dnsL.v6_guard_running ? _('Update-only') : _('stopped')));
+		}
+		archPills.push(pill('info', _('Upstream DNS'), upstreamTarget));
+		if (st.enabled && !global && lanOnlyL.active)
+			archPills.push(pill('info', _('Pure LAN'), _('WAN cut')));
 
 		var diagActions = [
+			E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': ui.createHandlerFn(this, function() {
+					return self.openDiagReport();
+				})
+			}, _('Export Sanitized Diagnostics')),
 			E('button', {
 				'class': 'cbi-button cbi-button-action',
 				'click': ui.createHandlerFn(this, function() {
@@ -1772,6 +1782,14 @@ return view.extend({
 			E('button', {
 				'class': 'cbi-button',
 				'click': ui.createHandlerFn(this, function() {
+					return callRefresh().then(function() {
+						ui.addNotification(null, E('p', _('Refreshing update server IP list in background.')), 'info');
+					});
+				})
+			}, _('Refresh update IP list')),
+			E('button', {
+				'class': 'cbi-button',
+				'click': ui.createHandlerFn(this, function() {
 					return callJbRegenCert().then(function(res) {
 						if (res && res.result !== 0)
 							ui.addNotification(null, E('p', _('Certificate regeneration failed: %s').format(res.error || res.result)), 'danger');
@@ -1780,22 +1798,20 @@ return view.extend({
 						return self.updateStatus();
 					});
 				})
-			}, _('Regenerate TLS cert')),
-			E('button', {
-				'class': 'cbi-button',
+			}, _('Regenerate TLS cert'))
+		];
+		if (st.enabled && !global) {
+			diagActions.push(E('button', {
+				'class': 'cbi-button ' + (lanOnlyL.enabled ? 'cbi-button-reset' : ''),
 				'click': ui.createHandlerFn(this, function() {
-					return callRefresh().then(function() {
-						ui.addNotification(null, E('p', _('Refreshing update server IP list in background.')), 'info');
+					var next = !lanOnlyL.enabled;
+					return callLanOnly(next).then(function() {
+						ui.addNotification(null, E('p', next ? _('Pure LAN mode enabled: PS5 WAN traffic cut.') : _('Pure LAN mode disabled: PS5 WAN access restored.')), 'info');
+						return self.updateStatus();
 					});
 				})
-			}, _('Refresh update IP list')),
-			E('button', {
-				'class': 'cbi-button cbi-button-apply',
-				'click': ui.createHandlerFn(this, function() {
-					return self.openDiagReport();
-				})
-			}, _('Export Sanitized Diagnostics'))
-		];
+			}, lanOnlyL.enabled ? _('Disable Pure LAN Mode') : _('Enable Pure LAN Mode')));
+		}
 		if (st.enabled && !global && (showRepeater || R.enabled)) {
 			diagActions.push(E('button', {
 				'class': 'cbi-button ' + (R.enabled ? 'cbi-button-negative' : ''),
@@ -1817,52 +1833,148 @@ return view.extend({
 			}, _('Flush hardware offload')));
 		}
 
-		out.push(
-			E('div', { 'id': 'ps5jb-update-card' }, self.renderUpdateCard(st)),
-			E('h3', { 'style': 'margin-top:4px' }, _('Jailbreak Host Service')),
-			E('div', { 'class': 'ps5jb-table-wrap' }, [ jbTable ]),
-			E('div', { 'class': 'ps5jb-actions', 'style': 'margin-bottom:16px' }, diagActions)
-		);
+		out.push(E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-toolbar' }, [
+				E('div', {}, [
+					E('strong', { 'style': 'font-size:1.05em' }, _('Diagnostics & Operations')),
+					E('div', { 'class': 'ps5jb-pills', 'style': 'margin-top:8px' }, archPills)
+				])
+			]),
+			E('div', { 'class': 'ps5jb-actions', 'style': 'margin-top:12px' }, diagActions)
+		]));
 
-		/* ---- 2. Update protection layers ---- */
-		var dnsTest = { blocked: badge('ok', _('System update blocked')), resolves: badge('bad', _('System update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.test] || '';
-		var aaaaTest = { blocked: badge('ok', _('AAAA NXDOMAIN')), resolves: badge('bad', _('Resolves AAAA!')), nodata: badge('bad', _('Not NXDOMAIN!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.aaaa_test] || '';
-		var gameTest = { blocked: badge('ok', _('Game update blocked')), resolves: badge('bad', _('Game update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.game_test] || '';
-		var dnsDetails = [];
-		if (dnsTest) dnsDetails.push(dnsTest);
-		if (aaaaTest) dnsDetails.push(' ', aaaaTest);
-		if (gameTest) dnsDetails.push(' ', gameTest);
+		/* ---- 1. Software Update Card ---- */
+		out.push(E('div', { 'id': 'ps5jb-update-card' }, self.renderUpdateCard(st)));
 
-		var fdDetails = [
-			(L.force_dns && L.force_dns.server && L.force_dns.server !== 'router') ? _('Forced to %s · ').format(L.force_dns.server) : _('Forced to router · '),
-			_('Redirected: %d · Leaked dropped: %d').format((L.force_dns || {}).packets || 0, (L.force_dns || {}).leaked_dropped || 0)
+		/* ---- 2. Jailbreak Host & Isolated Dual-Stack DNS Engine ---- */
+		var dnsEngineBadges = [
+			badge(dnsL.sinkhole_running ? 'ok' : (st.enabled ? 'warn' : 'off'), _(':%d PS5 dual-stack').format(jbDnsPort))
 		];
+		if (st.mode === 'ip')
+			dnsEngineBadges.push(badge(dnsL.v6_guard_running ? 'ok' : (st.enabled ? 'warn' : 'off'), _(':%d IPv6 update-only').format(v6GuardPort)));
+		dnsEngineBadges.push(badge(dnsL.main_dns_clean ? 'ok' : 'warn', dnsL.main_dns_clean ? _('Main dnsmasq zero-pollution') : _('Main dnsmasq has legacy entries')));
 
-		var l3Details = [
-			_('IPs: %d IPv4, %d IPv6 · Updated: %s · Dropped: %d (v4: %d, v6: %d)').format(
-				(L.l3 || {}).v4 || 0, (L.l3 || {}).v6 || 0, fmtTime((L.l3 || {}).refreshed),
-				(L.l3 || {}).packets || 0, (L.l3 || {}).v4_packets || 0, (L.l3 || {}).v6_packets || 0
-			)
-		];
-		if (L.l3 && L.l3.v6_lan_shield)
-			l3Details.push(' ', badge('ok', _('LAN IPv6 shield')));
+		var domainChips = jbDomains.map(function(domName) {
+			return E('span', { 'class': 'ps5jb-chip' }, domName);
+		});
 
-		var lt = E('table', { 'class': 'table' }, [
-			layerRow(_('1. DNS block'), _('Returns NXDOMAIN for PlayStation update and PSN domains.'), L.dns, dnsDetails.length ? dnsDetails : null),
-			layerRow(_('2. DNS redirect'), _('Forces external port-53 DNS requests back to the router.'), L.force_dns, fdDetails),
-			layerRow(_('3. Strict DNS'), _('Drops external port-53 DNS requests directly.'), L.dns_strict, _('Dropped: %d').format((L.dns_strict || {}).packets || 0)),
-			layerRow(_('4. DoT / DoQ'), _('Drops encrypted DNS on port 853.'), L.dot, _('Dropped: %d').format((L.dot || {}).packets || 0)),
-			layerRow(_('5. DoH'), _('Drops connections to public DoH resolvers.'), L.doh,
-				_('Resolvers: %d IPv4, %d IPv6 · Dropped: %d').format((L.doh || {}).v4 || 0, (L.doh || {}).v6 || 0, (L.doh || {}).packets || 0)),
-			layerRow(_('6. Update servers (L3)'), _('Drops Sony update/CDN server IPs outbound and resets inbound.'), L.l3, l3Details)
+		var jbTable = E('table', { 'class': 'table ps5jb-diag-table' }, [
+			statusRow(_('Services & entry mode'), !jb.enabled ? badge('off', _('Off')) : (jb.active ? badge('ok', _('Active')) : badge('bad', _('Not loaded'))), [
+				E('div', {}, _('Mode: %s · LAN IP: %s').format(jbModeLabel(jb.mode), jbLanIp)),
+				E('div', { 'class': 'ps5jb-subline' },
+					_('HTTP :%d (%s) · HTTPS :%d (%s) · PS5 DNS :%d (%s)').format(
+						jbHttpPort, jb.http_running ? _('running') : _('stopped'),
+						jbHttpsPort, jb.https_running ? _('running') : _('stopped'),
+						jbDnsPort, jb.dns_running ? _('running') : _('stopped')
+					))
+			]),
+			statusRow(_('Isolated DNS engine'), dnsL.sinkhole_running ? badge('ok', _('Active')) : badge(st.enabled ? 'warn' : 'off', _('Stopped')), [
+				E('div', {}, [
+					_('Zero-cache dual-stack sinkhole · Upstream: '),
+					E('code', { 'class': 'ps5jb-code-wrap' }, upstreamTarget)
+				]),
+				E('div', { 'class': 'ps5jb-badge-row' }, dnsEngineBadges)
+			]),
+			statusRow(_('Static assets'), jb.root_ready ? badge('ok', _('Ready')) : badge('bad', _('Missing')), [
+				E('div', {}, E('code', { 'class': 'ps5jb-code-wrap' }, jb.root || '/usr/share/ps5block/jb-host/www'))
+			]),
+			statusRow(
+				_('Post-jailbreak autoload'),
+				jb.payload_mode === 'router_dir'
+					? ((jb.payload_count || 0) > 0 ? badge('ok', _('Router folder')) : badge('warn', _('Folder empty')))
+					: badge('info', _('Built-in loader')),
+				[
+					E('div', {}, _('Mode: %s · Files: %d · Cooldown: %d ms').format(
+						jbPayloadModeLabel(jb.payload_mode),
+						jb.payload_count || 0,
+						jb.payload_delay_ms !== undefined ? jb.payload_delay_ms : 20000
+					)),
+					E('div', { 'class': 'ps5jb-subline' }, [
+						_('Payload folder: '), E('code', { 'class': 'ps5jb-code-wrap' }, jb.payload_dir || '/etc/ps5block/payloads')
+					])
+				]
+			),
+			statusRow(_('Self-signed TLS'), jb.cert_valid ? badge('ok', _('Valid')) : badge(jb.enabled ? 'warn' : 'off', _('Not generated')), [
+				E('div', {}, [
+					E('code', { 'class': 'ps5jb-code-wrap' }, jb.cert_file || '/etc/ps5block/jb-host.crt'),
+					jb.cert_expiry ? (' · ' + _('Expires: %s').format(jb.cert_expiry)) : ''
+				]),
+				E('div', { 'class': 'ps5jb-subline' },
+					_('HTTPS :%d redirects to %s over HTTP so PS5 WebKit and elfldr load payloads without TLS errors.').format(jbHttpsPort, jbPreviewUrl))
+			]),
+			statusRow(_('Transparent redirect'), (st.enabled && jb.enabled && jb.active) ? badge('ok', _('Active')) : badge('off', _('Off')), [
+				E('div', {}, _('Hits: HTTP :80→:%d (%d) · HTTPS :443→:%d (%d)').format(
+					jbHttpPort, jb.http_packets || 0, jbHttpsPort, jb.https_packets || 0)),
+				E('div', { 'class': 'ps5jb-subline' }, _('PS5-only hijacked domains (%d):').format(jbDomains.length)),
+				E('div', { 'class': 'ps5jb-domain-list' }, domainChips)
+			])
 		]);
 
-		out.push(
-			E('h3', {}, _('Update Protection Layers') + ' · ' + _('Mode: %s').format(modeLabel(st.mode))),
-			E('div', { 'class': 'ps5jb-table-wrap' }, [ lt ])
-		);
+		out.push(E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Jailbreak Host & Isolated DNS Service')),
+				jb.active ? badge('ok', _('Ready')) : badge(jb.enabled ? 'warn' : 'off', jb.enabled ? _('Check needed') : _('Off'))
+			]),
+			E('div', { 'class': 'ps5jb-table-wrap' }, [ jbTable ])
+		]));
 
-		/* ---- 3. Optional Proxy Compatibility (OpenClash / SSR+) ---- */
+		/* ---- 3. Three-Layer Orthogonal Update Protection ---- */
+		var dnsTest = { blocked: badge('ok', _('System update blocked')), resolves: badge('bad', _('System update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.test] || '';
+		var aaaaTest = { blocked: badge('ok', _('AAAA NXDOMAIN')), resolves: badge('bad', _('Resolves AAAA!')), nodata: badge('bad', _('Not NXDOMAIN!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.aaaa_test] || '';
+		var gameTest = { blocked: badge('ok', _('Game update blocked')), resolves: badge('bad', _('Game update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.game_test] || '';
+		var dnsDetails = [];
+		if (dnsL.probe_target)
+			dnsDetails.push(E('div', {}, _('Live probe: %s · Zero main dnsmasq pollution').format(dnsL.probe_target)));
+		var dnsBadgeLine = [];
+		if (dnsTest) dnsBadgeLine.push(dnsTest);
+		if (aaaaTest) dnsBadgeLine.push(aaaaTest);
+		if (gameTest) dnsBadgeLine.push(gameTest);
+		if (dnsBadgeLine.length)
+			dnsDetails.push(E('div', { 'class': 'ps5jb-badge-row' }, dnsBadgeLine));
+
+		var fdServer = (L.force_dns && L.force_dns.server && L.force_dns.server !== 'router')
+			? L.force_dns.server
+			: _('isolated sinkhole (:%d / :%d)').format(jbDnsPort, v6GuardPort);
+		var fdDetails = [
+			_('Target: %s · Redirected: %d · Leaked dropped: %d').format(
+				fdServer, (L.force_dns || {}).packets || 0, (L.force_dns || {}).leaked_dropped || 0
+			)
+		];
+
+		var l3BadgeLine = [];
+		if (L.l3 && L.l3.v6_lan_shield)
+			l3BadgeLine.push(badge('ok', _('LAN IPv6 shield')));
+		if (L.l3 && L.l3.v6_pure_updates)
+			l3BadgeLine.push(badge('ok', _('Update-only CDN')));
+		var l3Details = [
+			E('div', {}, _('IPs: %d IPv4, %d IPv6 · Updated: %s · Dropped: %d (v4: %d, v6: %d)').format(
+				(L.l3 || {}).v4 || 0, (L.l3 || {}).v6 || 0, fmtTime((L.l3 || {}).refreshed),
+				(L.l3 || {}).packets || 0, (L.l3 || {}).v4_packets || 0, (L.l3 || {}).v6_packets || 0
+			)),
+			l3BadgeLine.length ? E('div', { 'class': 'ps5jb-badge-row' }, l3BadgeLine) : ''
+		];
+
+		var lt = E('table', { 'class': 'table ps5jb-diag-table' }, [
+			layerRow(_('1. Isolated DNS block'), _('Returns NXDOMAIN for PlayStation update and PSN domains inside :5553/:5554 without polluting main dnsmasq.'), dnsL, dnsDetails.length ? dnsDetails : null),
+			layerRow(_('2. Kernel DNS redirect (-160)'), _('Captures PS5 port-53 requests ahead of OpenClash/PassWall/Nikki and steers them to the isolated sinkhole.'), L.force_dns, fdDetails),
+			layerRow(_('3. Strict DNS'), _('Drops external port-53 DNS requests directly at priority -170.'), L.dns_strict, _('Dropped: %d').format((L.dns_strict || {}).packets || 0)),
+			layerRow(_('4. DoT / DoQ'), _('Drops PS5-scoped encrypted DNS on port 853 (zero impact on phones/PCs).'), L.dot, _('Dropped: %d').format((L.dot || {}).packets || 0)),
+			layerRow(_('5. DoH'), _('Drops PS5-scoped connections to public DoH resolvers.'), L.doh,
+				_('Resolvers: %d IPv4, %d IPv6 · Dropped: %d').format((L.doh || {}).v4 || 0, (L.doh || {}).v6 || 0, (L.doh || {}).packets || 0)),
+			layerRow(_('6. Update servers (L3)'), _('Drops dedicated Sony update CDN IPs outbound and sends inbound TCP RST; excludes shared Cloudflare/Akamai CDNs.'), L.l3, l3Details),
+			layerRow(_('7. Pure LAN mode (cut WAN)'), _('Optional: cuts all PS5 WAN traffic while keeping router jb-host and LAN PC access (FTP/Payload) open.'), lanOnlyL,
+				_('Blocked WAN packets: %d').format(lanOnlyL.packets || 0))
+		]);
+
+		out.push(E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Update Protection Layers') + ' · ' + _('Mode: %s').format(modeLabel(st.mode))),
+				badge('info', _('3-layer orthogonal · zero non-PS5 impact'))
+			]),
+			E('div', { 'class': 'ps5jb-table-wrap' }, [ lt ])
+		]));
+
+		/* ---- 4. Optional Proxy Compatibility (OpenClash / SSR+) ---- */
 		if (showProxyDiag) {
 			var ocRows = [];
 			if (!oc.installed) {
@@ -1931,22 +2043,24 @@ return view.extend({
 					[ E('div', {}, _('Sony IPv6 addresses: %d · Blocked packets: %d').format((L.l3 || {}).v6 || 0, (L.l3 || {}).v6_packets || 0)) ]
 				));
 			}
-			out.push(
-				E('h3', {}, _('Proxy Compatibility (OpenClash / SSR+)')),
-				E('div', { 'class': 'ps5jb-table-wrap' }, [ E('table', { 'class': 'table' }, ocRows) ])
-			);
+			out.push(E('div', { 'class': 'ps5jb-card' }, [
+				E('div', { 'class': 'ps5jb-diag-head' }, [
+					E('h3', {}, _('Proxy Compatibility (OpenClash / SSR+)'))
+				]),
+				E('div', { 'class': 'ps5jb-table-wrap' }, [ E('table', { 'class': 'table ps5jb-diag-table' }, ocRows) ])
+			]));
 		}
 
-		/* ---- 4. Live activity ---- */
+		/* ---- 5. Live activity ---- */
 		var activity = st.activity || [];
-		var at = E('table', { 'class': 'table' }, [
+		var at = E('table', { 'class': 'table ps5jb-diag-table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, _('Protocol')),
-				E('th', { 'class': 'th' }, _('Console IP')),
-				E('th', { 'class': 'th' }, _('Destination')),
-				E('th', { 'class': 'th' }, _('Status')),
-				E('th', { 'class': 'th' }, _('Packets')),
-				E('th', { 'class': 'th' }, _('Traffic'))
+				E('th', { 'class': 'th', 'style': 'width:10%' }, _('Protocol')),
+				E('th', { 'class': 'th', 'style': 'width:18%' }, _('Console IP')),
+				E('th', { 'class': 'th', 'style': 'width:28%' }, _('Destination')),
+				E('th', { 'class': 'th', 'style': 'width:20%' }, _('Status')),
+				E('th', { 'class': 'th', 'style': 'width:12%' }, _('Packets')),
+				E('th', { 'class': 'th', 'style': 'width:12%' }, _('Traffic'))
 			])
 		]);
 		if (!activity.length) {
@@ -1959,38 +2073,46 @@ return view.extend({
 				at.appendChild(E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td' }, String(a.proto || '').toUpperCase()),
 					E('td', { 'class': 'td' }, a.src),
-					E('td', { 'class': 'td' }, E('code', {}, a.dst + ':' + a.dport)),
+					E('td', { 'class': 'td' }, E('code', { 'class': 'ps5jb-code-wrap' }, a.dst + ':' + a.dport)),
 					E('td', { 'class': 'td' }, stBadge),
 					E('td', { 'class': 'td' }, String(a.packets || 0)),
 					E('td', { 'class': 'td' }, fmtBytes(a.bytes))
 				]));
 			});
 		}
-		out.push(
-			E('h3', {}, _('Live Console Activity')),
+		out.push(E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Live Console Activity')),
+				E('span', { 'class': 'ps5jb-meta' }, _('%d active record(s)').format(activity.length))
+			]),
 			E('div', { 'class': 'ps5jb-table-wrap' }, [ at ])
-		);
+		]));
 
-		/* ---- 5. Router components ---- */
+		/* ---- 6. Router components ---- */
 		var compItems = [
-			E('li', {}, [
+			E('span', {}, [
 				E('strong', {}, _('fw4 persistence')), ': ',
 				st.persisted ? badge('ok', _('Active')) : badge('off', _('Off'))
 			])
 		];
 		if (ecm.installed) {
-			compItems.push(E('li', {}, [
+			compItems.push(E('span', {}, [
 				E('strong', {}, _('QCA NSS/ECM offload')), ': ',
 				ecm.running ? badge('ok', _('running')) : badge('off', _('stopped'))
 			]));
 		}
 		if (showProxyDiag && ssr.installed) {
-			compItems.push(E('li', {}, [
+			compItems.push(E('span', {}, [
 				E('strong', {}, 'SSR Plus+'), ': ',
 				ssr.running ? badge('ok', _('running')) : badge('off', _('stopped'))
 			]));
 		}
-		out.push(E('h3', {}, _('Router Components')), E('ul', { 'style': 'margin-left:1.2em' }, compItems));
+		out.push(E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Router Components'))
+			]),
+			E('div', { 'class': 'ps5jb-comp-strip' }, compItems)
+		]));
 
 		return E('div', {}, out);
 	},
@@ -2110,7 +2232,8 @@ return view.extend({
 		o.value('custom', _('Custom domain list only'));
 		o.default = 'all';
 
-		o = s.taboption('protect', form.Flag, 'dns_block', _('DNS block'), _('Return NXDOMAIN for blocked PlayStation domains.'));
+		o = s.taboption('protect', form.Flag, 'dns_block', _('Isolated DNS block'),
+			_('Return NXDOMAIN inside isolated :5553/:5554 sinkhole without polluting main dnsmasq (zero impact on non-PS5 devices, compatible with AdGuardHome/SmartDNS/MosDNS/OpenClash).'));
 		o.default = '1';
 
 		o = s.taboption('protect', form.Flag, 'force_dns', _('DNS redirect'), _('Redirect external port-53 DNS requests from the PS5 back to this router.'));
@@ -2130,6 +2253,13 @@ return view.extend({
 
 		o = s.taboption('protect', form.Flag, 'l3_block', _('Block update servers by IP (L3)'), _('Drop Sony update/CDN server IP addresses directly.'));
 		o.default = '1';
+		o.depends('mode', 'ip');
+		o.depends('mode', 'mac');
+
+		o = s.taboption('protect', form.Flag, 'lan_only', _('Pure LAN mode (cut PS5 internet)'),
+			_('Optional (off by default). Cuts all PS5 WAN traffic while keeping router jailbreak host and LAN PC access (FTP / Payload) working — 0% update leak risk.'));
+		o.default = '0';
+		o.rmempty = false;
 		o.depends('mode', 'ip');
 		o.depends('mode', 'mac');
 
