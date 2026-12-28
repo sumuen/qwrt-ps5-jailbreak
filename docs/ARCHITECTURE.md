@@ -1,6 +1,6 @@
 # 工作原理与网络架构说明
 
-本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.3.0-qwrt`）内部机制、防火墙优先级及二次开发细节的用户。
+本文档面向希望了解 `qwrt-ps5-jailbreak`（`luci-app-ps5block 2.4.0`）内部机制、防火墙优先级及二次开发细节的用户。
 
 ## 1. 三重防更新防线与代理协同
 
@@ -14,10 +14,10 @@
 
 ## 2. 路由器离线透明越狱托管（`jb-host`）
 
-开启 `jb_host_enabled=1` 后，路由器仅使用原生 `dnsmasq`、`uhttpd` 与 `openssl`（无 `openssl` 时自动回退 OpenWrt/ImmortalWrt `luci-ssl` 自带的 `px5g`）搭起零冲突透明通道：
+开启 `jb_host_enabled=1` 后，路由器仅使用原生 `dnsmasq`、`uhttpd` 与证书自动三级兜底（`openssl` → `px5g` → 复用本机既有 `/etc/uhttpd.crt` + `/etc/uhttpd.key`）搭起零冲突透明通道：
 
 1. **PS5 专属定向 DNS 转发器（`:5553`）**：
-   - 仅针对受控主机集合（`@console_ips` / `@consoles`）把以下 5 个用户指南与连通性域名解析为路由器内网 IP，并从黑洞列表中精准豁免，**其余索尼更新域名继续死封，且家里非 PS5 设备零影响**：
+   - 仅针对受控主机集合（`@console_ips` / `@consoles`）把以下 5 个用户指南与连通性域名解析为路由器内网 IP，并从黑洞列表中精准豁免，**其余索尼更新域名继续死封，且家里非 PS5 设备零影响**（在纯局域网精简模式 `lan_only=1` 下自动启用 `local=/#/`，所有非越狱域名 <1ms 秒回 `NXDOMAIN`，避免 `Payload Manager` 启动时同步刷新仓库卡 15–30 秒超时）：
      - `manuals.playstation.net`
      - `support.playstation.com`
      - `www.playstation.com`
@@ -25,14 +25,14 @@
      - `ena.net.playstation.net`
 2. **双高位端口 `uhttpd` + HTTPS → HTTP 302 降级**：
    - **HTTP（默认 `:18080`）**：直服静态目录（`elnino/`、`relapse/`、`hb.js`、`index.html`），并由 `/usr/libexec/ps5block/jb-http` 接管 `/netstart/icst`（返回 `Success`）、`/networktest/*`（返回 `OK`）以及任意 `/document/...` 用户指南路径回退；
-   - **HTTPS（默认 `:18443`）**：由 `openssl`（或自动兜底 `px5g`）自动签发带 5 域名 + 路由器 LAN IP SAN 的 10 年自签证书（`/etc/ps5block/jb-host.{crt,key}`）；`/usr/libexec/ps5block/jb-https` 对任何请求返回 **`302 Found → http://<路由器IP>:18080/...`**，将 PS5 浏览器降级到明文 HTTP，确保后续 WebKit 与 `elfldr` 的 `sceHttp` 拉取载荷不因自签证书报错。
+   - **HTTPS（默认 `:18443`）**：由 `openssl` → `px5g` → 复用既有 `/etc/uhttpd.crt` 自动准备自签证书（`/etc/ps5block/jb-host.{crt,key}`）；`/usr/libexec/ps5block/jb-https` 对任何请求返回 **`302 Found → http://<路由器IP>:18080/...`**，将 PS5 浏览器降级到明文 HTTP，确保后续 WebKit 与 `elfldr` 的 `sceHttp` 拉取载荷不因自签证书报错。
 3. **`nftables` 透明引流**：
    - 仅把受控 PS5 发往路由器 LAN IP 的 `tcp/80` 与 `tcp/443` 透明重定向到 `:18080` / `:18443`，完全不占用路由器 LuCI 正常 `80`/`443` 管理端口。
 
 ## 3. 自动拉起 Payload Manager 与 `:8084` 双层防重复锁
 
 - **自动交接机制**：
-  - `13.60 Relapse`（`jb-host/www/relapse/src/main.js`，内核/用户态引擎为 `ufm42/wobkot` + `ufm42/kexp`）在启动 `elfldr`（`127.0.0.1:9021`）后等待 2.5 秒，通过浏览器顶层跳转 `http://127.0.0.1:9021/?uri=http://<路由器IP>:18080/relapse/payloads/pldmgr.elf` 拉起本地托管的官方 `Payload Manager v0.6.6`，进而自动执行 PS5 机内 `/data/pldmgr/autoload.txt`。
+  - `13.60 Relapse`（`jb-host/www/relapse/src/main.js`，内核/用户态引擎为 `ufm42/wobkot` + `ufm42/kexp`）在启动 `elfldr`（`127.0.0.1:9021`）后等待 0.6 秒，通过非阻塞 `fetch('http://127.0.0.1:9021/?uri=...')` 拉起本地托管的官方 `Payload Manager v0.6.6` 并轮询 `:8084` 就绪（不抢占用户指南窗口，超时 6 秒自动回退顶层导航），进而执行 PS5 机内 `/data/pldmgr/autoload.txt`。
   - `14.xx ElNino`（`jb-host/www/elnino/src/main.js`）采用同样机制自动交接至 `autoload.elf`（读 USB 或 `/data/ps5_autoloader/autoload.txt`，无清单回退 Payload Manager）。
   - 调试参数：URL 支持 `?noautoload=1`（跳过自动交接）、`?autoloaddelay=<ms>`（调整延迟）、`?forceautoload=1`（跳过 `:8084` 防重拉检查）。
 - **防重复加载双层锁**：
@@ -59,4 +59,4 @@
   - **显式手动触发（`elfldr :9021`）**：`extras-src/` 开源纯注册表安全远程游玩激活（`rp_fg_activate_v4.elf`，零 `config.dat` 改写、附既有存档建新号提醒）、远程游玩 8 位配对码 + RFC 4648 单 `=` Base64 弹窗（`rp_pin_notify.elf`），以及官方 14.00–14.42 媒体栏离线越狱 App 安装器（`eymenhuda-elninoautoloader.elf` / `ELNA00001`）。
 - **双档位可复现打包（`tools/build_release.py`）**：
   - 标准完整包 `luci-app-ps5block`（约 5.8 MB）：包含全部离线越狱页与工具箱；
-  - 零二进制精简包 `luci-app-ps5block-core`（约 75 KB，`Conflicts/Provides: luci-app-ps5block`）：仅打包纯脚本与 LuCI，不含任何 `.elf`/`.bin` 或 `jb-host` 静态资源；LuCI 通过 `status-json` 中的 `jb_host.extras` 标志自动降级禁用未内置按钮。
+  - 零二进制精简包 `luci-app-ps5block-core`（约 122 KB，`Conflicts/Provides: luci-app-ps5block`）：仅打包纯脚本与 LuCI，不含任何 `.elf`/`.bin` 或 `jb-host` 静态资源；LuCI 通过 `status-json` 中的 `jb_host.extras` 标志自动降级禁用未内置按钮。

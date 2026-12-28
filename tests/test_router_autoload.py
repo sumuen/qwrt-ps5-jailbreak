@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -362,7 +363,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.3.7")
+        self.assertEqual(ver_proc.stdout.strip(), "2.4.0")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -2712,19 +2713,59 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "    else: print(v)\n",
         )
 
-        # Mock uci backed by self.uci_file
+        # Mock uci backed by self.uci_file (supports get, set, delete, show)
         self.write_mock_bin(
             "uci",
-            "#!/bin/sh\n"
-            'if [ "$1" = "-q" ]; then shift; fi\n'
-            'if [ "$1" = "get" ]; then\n'
-            f'  awk -F"|" -v k="$2" \'$1 == k {{ print $2; found=1; exit }} END {{ exit !found }}\' "{self.uci_file}"\n'
-            "  exit $?\n"
-            'elif [ "$1" = "show" ] && [ "$2" = "dhcp" ]; then\n'
-            f'  awk -F"|" \'$1 ~ /^dhcp\\./ {{ print $1 "=" $2 }}\' "{self.uci_file}"\n'
-            "  exit 0\n"
-            "fi\n"
-            "exit 0\n",
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            f"path = {str(self.uci_file)!r}\n"
+            "args = sys.argv[1:]\n"
+            "if args and args[0] == '-q': args = args[1:]\n"
+            "if not args: sys.exit(0)\n"
+            "cmd = args[0]\n"
+            "try:\n"
+            "    lines = open(path, encoding='utf-8').read().splitlines()\n"
+            "except FileNotFoundError:\n"
+            "    lines = []\n"
+            "entries = []\n"
+            "for ln in lines:\n"
+            "    if '|' in ln:\n"
+            "        k, v = ln.split('|', 1)\n"
+            "        entries.append([k, v])\n"
+            "if cmd == 'get' and len(args) >= 2:\n"
+            "    key = args[1]\n"
+            "    for k, v in entries:\n"
+            "        if k == key:\n"
+            "            print(v)\n"
+            "            sys.exit(0)\n"
+            "    sys.exit(1)\n"
+            "elif cmd == 'set' and len(args) >= 2 and '=' in args[1]:\n"
+            "    key, val = args[1].split('=', 1)\n"
+            "    updated = False\n"
+            "    for item in entries:\n"
+            "        if item[0] == key:\n"
+            "            item[1] = val\n"
+            "            updated = True\n"
+            "            break\n"
+            "    if not updated:\n"
+            "        entries.append([key, val])\n"
+            "    with open(path, 'w', encoding='utf-8') as f:\n"
+            "        for k, v in entries:\n"
+            "            f.write(f'{k}|{v}\\n')\n"
+            "    sys.exit(0)\n"
+            "elif cmd == 'delete' and len(args) >= 2:\n"
+            "    key = args[1]\n"
+            "    entries = [item for item in entries if item[0] != key]\n"
+            "    with open(path, 'w', encoding='utf-8') as f:\n"
+            "        for k, v in entries:\n"
+            "            f.write(f'{k}|{v}\\n')\n"
+            "    sys.exit(0)\n"
+            "elif cmd == 'show' and len(args) >= 2 and args[1] == 'dhcp':\n"
+            "    for k, v in entries:\n"
+            "        if k.startswith('dhcp.'):\n"
+            "            print(f'{k}={v}')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(0)\n",
         )
         self.write_mock_bin("logger", "#!/bin/sh\nexit 0\n")
         self.write_mock_bin("ubus", "#!/bin/sh\nexit 1\n")
@@ -3028,10 +3069,10 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         import hashlib
         import time
 
-        pkg_std_ipk = b"FAKE-STD-IPK-PAYLOAD-2.4.0" * 64
-        pkg_core_ipk = b"FAKE-CORE-IPK-PAYLOAD-2.4.0" * 8
-        pkg_std_apk = b"FAKE-STD-APK-PAYLOAD-2.4.0" * 64
-        pkg_core_apk = b"FAKE-CORE-APK-PAYLOAD-2.4.0" * 8
+        pkg_std_ipk = b"FAKE-STD-IPK-PAYLOAD-2.5.0" * 64
+        pkg_core_ipk = b"FAKE-CORE-IPK-PAYLOAD-2.5.0" * 8
+        pkg_std_apk = b"FAKE-STD-APK-PAYLOAD-2.5.0" * 64
+        pkg_core_apk = b"FAKE-CORE-APK-PAYLOAD-2.5.0" * 8
 
         state_srv = {
             "manifest_hits": 0,
@@ -3047,55 +3088,55 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
 
             def do_GET(self) -> None:
                 base_url = f"http://127.0.0.1:{self.server.server_port}"
-                dl_prefix = f"{base_url}/releases/download/v2.4.0/"
-                core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk"
+                dl_prefix = f"{base_url}/releases/download/v2.5.0/"
+                core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.5.0-r1_all.ipk"
                 if state_srv["evil_url_mode"] == "origin":
-                    core_ipk_url = "https://evil.invalid/download/v2.4.0/luci-app-ps5block-core_2.4.0-r1_all.ipk"
+                    core_ipk_url = "https://evil.invalid/download/v2.5.0/luci-app-ps5block-core_2.5.0-r1_all.ipk"
                 elif state_srv["evil_url_mode"] == "traversal":
-                    core_ipk_url = f"{base_url}/releases/download/v2.4.0/../../../../evil/repo/releases/download/v1/backdoor.ipk"
+                    core_ipk_url = f"{base_url}/releases/download/v2.5.0/../../../../evil/repo/releases/download/v1/backdoor.ipk"
                 elif state_srv["evil_url_mode"] == "filename_mismatch":
-                    core_ipk_url = f"{dl_prefix}other-package_2.4.0-r1_all.ipk"
+                    core_ipk_url = f"{dl_prefix}other-package_2.5.0-r1_all.ipk"
                 elif state_srv["evil_url_mode"] == "query":
-                    core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk?redirect=evil"
+                    core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.5.0-r1_all.ipk?redirect=evil"
                 elif state_srv["evil_url_mode"] == "encoded":
-                    core_ipk_url = f"{base_url}/releases/download/v2.4.0/%2e%2e/luci-app-ps5block-core_2.4.0-r1_all.ipk"
+                    core_ipk_url = f"{base_url}/releases/download/v2.5.0/%2e%2e/luci-app-ps5block-core_2.5.0-r1_all.ipk"
                 if self.path == "/release-manifest.json":
                     state_srv["manifest_hits"] += 1
                     bad_sha = "0" * 64
                     mf = {
                         "schema": 1,
-                        "version": "2.4.0",
+                        "version": "2.5.0",
                         "release": 1,
-                        "full_version": "2.4.0-r1",
-                        "tag": "v2.4.0",
+                        "full_version": "2.5.0-r1",
+                        "tag": "v2.5.0",
                         "published_at": "2026-12-28T06:30:00Z",
-                        "release_url": "https://github.com/sumuen/qwrt-ps5-jailbreak/releases/tag/v2.4.0",
+                        "release_url": "https://github.com/sumuen/qwrt-ps5-jailbreak/releases/tag/v2.5.0",
                         "notes_zh": "测试新版说明",
                         "notes_en": "Test release notes",
                         "packages": {
                             "standard_ipk": {
-                                "filename": "luci-app-ps5block_2.4.0-r1_all.ipk",
+                                "filename": "luci-app-ps5block_2.5.0-r1_all.ipk",
                                 "size": len(pkg_std_ipk),
                                 "sha256": bad_sha if state_srv["tamper_sha"] else hashlib.sha256(pkg_std_ipk).hexdigest(),
-                                "github_url": f"{dl_prefix}luci-app-ps5block_2.4.0-r1_all.ipk",
+                                "github_url": f"{dl_prefix}luci-app-ps5block_2.5.0-r1_all.ipk",
                             },
                             "core_ipk": {
-                                "filename": "luci-app-ps5block-core_2.4.0-r1_all.ipk",
+                                "filename": "luci-app-ps5block-core_2.5.0-r1_all.ipk",
                                 "size": len(pkg_core_ipk),
                                 "sha256": hashlib.sha256(pkg_core_ipk).hexdigest(),
                                 "github_url": core_ipk_url,
                             },
                             "standard_apk": {
-                                "filename": "luci-app-ps5block-2.4.0-r1.apk",
+                                "filename": "luci-app-ps5block-2.5.0-r1.apk",
                                 "size": len(pkg_std_apk),
                                 "sha256": hashlib.sha256(pkg_std_apk).hexdigest(),
-                                "github_url": f"{dl_prefix}luci-app-ps5block-2.4.0-r1.apk",
+                                "github_url": f"{dl_prefix}luci-app-ps5block-2.5.0-r1.apk",
                             },
                             "core_apk": {
-                                "filename": "luci-app-ps5block-core-2.4.0-r1.apk",
+                                "filename": "luci-app-ps5block-core-2.5.0-r1.apk",
                                 "size": len(pkg_core_apk),
                                 "sha256": hashlib.sha256(pkg_core_apk).hexdigest(),
-                                "github_url": f"{dl_prefix}luci-app-ps5block-core-2.4.0-r1.apk",
+                                "github_url": f"{dl_prefix}luci-app-ps5block-core-2.5.0-r1.apk",
                             },
                         },
                     }
@@ -3114,10 +3155,10 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
                     return
 
                 files = {
-                    "/releases/download/v2.4.0/luci-app-ps5block_2.4.0-r1_all.ipk": pkg_std_ipk,
-                    "/releases/download/v2.4.0/luci-app-ps5block-core_2.4.0-r1_all.ipk": pkg_core_ipk,
-                    "/releases/download/v2.4.0/luci-app-ps5block-2.4.0-r1.apk": pkg_std_apk,
-                    "/releases/download/v2.4.0/luci-app-ps5block-core-2.4.0-r1.apk": pkg_core_apk,
+                    "/releases/download/v2.5.0/luci-app-ps5block_2.5.0-r1_all.ipk": pkg_std_ipk,
+                    "/releases/download/v2.5.0/luci-app-ps5block-core_2.5.0-r1_all.ipk": pkg_core_ipk,
+                    "/releases/download/v2.5.0/luci-app-ps5block-2.5.0-r1.apk": pkg_std_apk,
+                    "/releases/download/v2.5.0/luci-app-ps5block-core-2.5.0-r1.apk": pkg_core_apk,
                 }
                 if self.path in files:
                     state_srv["pkg_hits"] += 1
@@ -3184,7 +3225,7 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             self.assertTrue(d1["update_available"])
             self.assertEqual(d1["tier"], "core")
             self.assertEqual(d1["pkg_manager"], "opkg")
-            self.assertEqual(d1["asset_name"], "luci-app-ps5block-core_2.4.0-r1_all.ipk")
+            self.assertEqual(d1["asset_name"], "luci-app-ps5block-core_2.5.0-r1_all.ipk")
             self.assertFalse(d1["cached"])
             self.assertTrue(d1["space_ok"])
             self.assertEqual(state_srv["manifest_hits"], 1)
@@ -3265,10 +3306,10 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
                     break
             self.assertEqual(final_ok["state"], "done", final_ok)
             self.assertEqual(final_ok["progress"], 100)
-            self.assertEqual(final_ok["target_version"], "2.4.0")
+            self.assertEqual(final_ok["target_version"], "2.5.0")
             self.assertGreaterEqual(state_srv["mirror_hits"], 1)
-            self.assertIn("luci-app-ps5block_2.4.0-r1_all.ipk", opkg_log.read_text(encoding="utf-8"))
-            self.assertFalse((self.tmp_dir / "luci-app-ps5block_2.4.0-r1_all.ipk").exists())
+            self.assertIn("luci-app-ps5block_2.5.0-r1_all.ipk", opkg_log.read_text(encoding="utf-8"))
+            self.assertFalse((self.tmp_dir / "luci-app-ps5block_2.5.0-r1_all.ipk").exists())
             self.assertFalse(self.lock_dir.exists())
 
             # 7. apk v3 detection + downloader fallback chain (no curl -> uclient-fetch -> wget)
@@ -3282,7 +3323,7 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             chk_apk = self.run_ps5block("update-check", "force", extra_env=common_env)
             d_apk = json.loads(chk_apk.stdout)
             self.assertEqual(d_apk["pkg_manager"], "apk")
-            self.assertEqual(d_apk["asset_name"], "luci-app-ps5block-2.4.0-r1.apk")
+            self.assertEqual(d_apk["asset_name"], "luci-app-ps5block-2.5.0-r1.apk")
 
             # Test uclient-fetch fallback when curl is absent (isolated PATH without system curl)
             fb_dir = self.base / "fb-bin"
@@ -4006,6 +4047,233 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         self.assertIn("tcp 127.0.0.1:53 (dnsmasq)", r_diag.stdout)
         self.assertIn("udp 127.0.0.1:53 (dnsmasq)", r_diag.stdout)
         self.assertIn("refresh=unreachable", r_diag.stdout)
+
+    def test_v240_uhttpd_cert_reuse_fallback_and_dual_presets(self) -> None:
+        """v2.4.0: 3rd-level /etc/uhttpd.crt reuse fallback, preset online|lan_minimal, local=/#/ instant NXDOMAIN, and offline refresh cooldown."""
+        # 1. 3rd-level TLS fallback: neither openssl nor px5g exists, but router's own /etc/uhttpd.crt + .key exist
+        iso_bin = self.base / "iso_bin_v240"
+        iso_bin.mkdir(exist_ok=True)
+        for tool in ("sh", "awk", "sed", "grep", "cat", "chmod", "mv", "rm", "mkdir", "date", "tr", "head", "tail", "wc", "sort", "cut", "sleep", "cp", "cmp", "sha256sum", "base64", "uname", "df", "python3"):
+            p = shutil.which(tool)
+            if p and not (iso_bin / tool).exists():
+                os.symlink(p, iso_bin / tool)
+        for mock_name in ("uci", "nft", "ip", "ubus", "dnsmasq", "uhttpd"):
+            src_mock = self.mock_bin / mock_name
+            if src_mock.exists() and not (iso_bin / mock_name).exists():
+                os.symlink(src_mock, iso_bin / mock_name)
+
+        self.write_mock_bin(
+            "uhttpd",
+            "#!/bin/sh\nexit 0\n",
+        )
+        if not (iso_bin / "uhttpd").exists():
+            os.symlink(self.mock_bin / "uhttpd", iso_bin / "uhttpd")
+
+        cert_dir = self.base / "cert_v240"
+        uhttpd_crt = self.base / "router_uhttpd.crt"
+        uhttpd_key = self.base / "router_uhttpd.key"
+        uhttpd_crt.write_text("-----BEGIN CERTIFICATE-----\nROUTER_LOCAL_CERT\n-----END CERTIFICATE-----\n", encoding="utf-8")
+        uhttpd_key.write_text("-----BEGIN PRIVATE KEY-----\nROUTER_LOCAL_KEY\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.jb_host_root": str(REPO_ROOT / "jb-host/www"),
+        })
+
+        env_reuse = self.base_env()
+        env_reuse["PATH"] = str(iso_bin)
+        env_reuse["PS5BLOCK_JB_CERT_DIR"] = str(cert_dir)
+        env_reuse["PS5BLOCK_JB_CGI_DIR"] = str(REPO_ROOT / "src/usr/libexec/ps5block")
+        env_reuse["PS5BLOCK_PX5G_BIN"] = str(self.base / "nonexistent-px5g")
+        env_reuse["PS5BLOCK_UHTTPD_BIN"] = str(iso_bin / "uhttpd")
+        env_reuse["PS5BLOCK_UHTTPD_CERT"] = str(uhttpd_crt)
+        env_reuse["PS5BLOCK_UHTTPD_KEY"] = str(uhttpd_key)
+
+        r_reuse = subprocess.run(
+            ["/bin/sh", str(PS5BLOCK_SCRIPT), "jb-regen-cert"],
+            env=env_reuse,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_reuse.returncode, 0, r_reuse.stderr)
+        self.assertEqual((cert_dir / "jb-host.crt").read_text(encoding="utf-8"), uhttpd_crt.read_text(encoding="utf-8"))
+        meta = (cert_dir / "jb-host.meta").read_text(encoding="utf-8")
+        self.assertIn("tool=uhttpd-reuse", meta)
+        self.assertIn("lan_ip=192.168.1.1", meta)
+
+        r_st_reuse = subprocess.run(
+            ["/bin/sh", str(PS5BLOCK_SCRIPT), "status-json", "--fast"],
+            env=env_reuse,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r_st_reuse.returncode, 0, r_st_reuse.stderr)
+        st_reuse = json.loads(r_st_reuse.stdout)
+        self.assertTrue(st_reuse["jb_host"]["cert_valid"])
+        self.assertEqual(st_reuse["jb_host"]["cert_tool"], "uhttpd-reuse")
+
+        # 2. preset lan_minimal: cuts WAN, disables L3/DoT/DoH, sets local=/#/ instant NXDOMAIN, clears IPv6 warnings
+        def _cleanup_mock_pids() -> None:
+            for pf in self.state_dir.glob("*.pid"):
+                try:
+                    os.kill(int(pf.read_text(encoding="utf-8").strip()), 9)
+                except Exception:
+                    pass
+        self.addCleanup(_cleanup_mock_pids)
+        self.write_mock_bin("nft", "#!/bin/sh\nexit 0\n")
+        self.write_mock_bin(
+            "dnsmasq",
+            "#!/bin/sh\n"
+            'conf=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  if [ "$1" = "-C" ]; then conf="$2"; shift 2; continue; fi\n'
+            '  shift\n'
+            'done\n'
+            'if [ -n "$conf" ] && [ -f "$conf" ]; then\n'
+            '  pf="$(awk -F= \'$1=="pid-file"{print $2; exit}\' "$conf")"\n'
+            '  if [ -n "$pf" ]; then\n'
+            '    sleep 30 >/dev/null 2>&1 </dev/null &\n'
+            '    echo $! > "$pf"\n'
+            '  fi\n'
+            'fi\n'
+            "exit 0\n",
+        )
+        self.write_mock_bin(
+            "uhttpd",
+            "#!/bin/sh\n"
+            'for a in "$@"; do [ "$a" = "-f" ] && exec sleep 30 </dev/null >/dev/null 2>&1; done\n'
+            "exit 0\n",
+        )
+        cron_file = self.base / "crontabs_v240"
+        cron_file.write_text("*/20 * * * * /usr/sbin/ps5block refresh >/dev/null 2>&1 #ps5block\n", encoding="utf-8")
+        self.write_uci_kv({
+            "ps5block.main.enabled": "0",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.lan_only": "0",
+            "ps5block.main.jb_host_root": str(REPO_ROOT / "jb-host/www"),
+            "dhcp.lan.ra": "server",
+            "dhcp.lan.dhcpv6": "disabled",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.2.173",
+            "ps5block.@console[0].mac": "c0:15:1b:33:a1:e3",
+            "ps5block.@console[0].enabled": "1",
+        })
+        preset_env = {
+            "PS5BLOCK_CRON_FILE": str(cron_file),
+            "PS5BLOCK_JB_CERT_DIR": str(cert_dir),
+            "PS5BLOCK_JB_CGI_DIR": str(REPO_ROOT / "src/usr/libexec/ps5block"),
+            "PS5BLOCK_UHTTPD_BIN": str(self.mock_bin / "uhttpd"),
+            "PS5BLOCK_UHTTPD_CERT": str(uhttpd_crt),
+            "PS5BLOCK_UHTTPD_KEY": str(uhttpd_key),
+        }
+        r_lan = self.run_ps5block(
+            "preset",
+            "lan_minimal",
+            extra_env=preset_env,
+        )
+        self.assertEqual(r_lan.returncode, 0, r_lan.stderr)
+        uci_after = self.uci_file.read_text(encoding="utf-8")
+        self.assertIn("ps5block.main.enabled|1", uci_after)
+        self.assertIn("ps5block.main.jb_host_enabled|1", uci_after)
+        self.assertIn("ps5block.main.lan_only|1", uci_after)
+        self.assertIn("ps5block.main.l3_block|0", uci_after)
+        self.assertIn("ps5block.main.block_dot|0", uci_after)
+        self.assertIn("ps5block.main.block_doh|0", uci_after)
+
+        # In lan_minimal mode (l3_block=0), ps5block refresh returns cleanly after local sync with zero DNS queries
+        ns_sentinel = self.base / "lan_minimal_ns.log"
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{ns_sentinel}"\n'
+            "exit 1\n",
+        )
+        r_ref_lan = self.run_ps5block("refresh")
+        self.assertEqual(r_ref_lan.returncode, 0, r_ref_lan.stderr)
+        self.assertFalse(ns_sentinel.exists(), "lan_minimal refresh must not invoke external nslookup")
+        self.assertFalse((self.state_dir / "refresh.state").exists())
+
+        # Isolated :5553 must use local=/#/ (instant NXDOMAIN for non-JB domains) and zero upstream server= lines
+        dm_conf_lan = self.run_ps5block("dns-forwarder-conf").stdout
+        self.assertIn("local=/#/", dm_conf_lan)
+        self.assertNotIn("\nserver=", "\n" + dm_conf_lan)
+        self.assertIn("host-record=manuals.playstation.net,192.168.1.1", dm_conf_lan)
+
+        # Simulate active lan_only nft table + blocked AAAA on :5554 -> ipv6_check.overall == "ok" and ZERO ip_mode_ipv6_lan/l3_empty warnings
+        self.write_mock_bin(
+            "nft",
+            "#!/bin/sh\n"
+            'if [ "$1" = "list" ] && [ "$2" = "table" ]; then\n'
+            '  printf "table inet ps5block {\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 3 bytes 240 redirect to :5554 comment \\"force_dns_v6_lan\\"\\n  }\\n  chain lan_only_guard {\\n    iifname @lan_if ip saddr @console_ips counter packets 5 bytes 400 drop comment \\"lan_only_v4\\"\\n    iifname @lan_if meta nfproto ipv6 ether saddr @consoles counter packets 2 bytes 160 drop comment \\"lan_only_v6\\"\\n  }\\n}\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0\n',
+        )
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then echo "Usage: nslookup HOST [SERVER]"; exit 0; fi\n'
+            'printf "Server: 192.168.2.1\\nAddress: 192.168.2.1#5554\\n\\n** server can\\047t find dus01.ps5.update.playstation.net: NXDOMAIN\\n"\n'
+            'exit 1\n',
+        )
+        r_st_lan = self.run_ps5block("status-json")
+        self.assertEqual(r_st_lan.returncode, 0, r_st_lan.stderr)
+        st_lan = json.loads(r_st_lan.stdout)
+        self.assertEqual(st_lan["work_mode"], "lan_minimal")
+        self.assertEqual(st_lan["ipv6_check"]["overall"], "ok")
+        self.assertNotIn("ip_mode_ipv6_lan", st_lan["warnings"])
+        self.assertNotIn("l3_empty", st_lan["warnings"])
+
+        # 3. preset online restores full 3-layer protection & upstream DNS forwarding (no local=/#/)
+        (self.state_dir / "upd4").write_text("198.51.100.10\n", encoding="utf-8")
+        r_on = self.run_ps5block(
+            "preset",
+            "online",
+            extra_env=preset_env,
+        )
+        self.assertEqual(r_on.returncode, 0, r_on.stderr)
+        self.assertIn("#ps5block", cron_file.read_text(encoding="utf-8"))
+        dm_conf_on = self.run_ps5block("dns-forwarder-conf").stdout
+        self.assertNotIn("local=/#/", dm_conf_on)
+        self.assertIn("server=", dm_conf_on)
+        st_on = json.loads(self.run_ps5block("status-json", "--fast").stdout)
+        self.assertEqual(st_on["work_mode"], "online")
+
+        # 3b. Offline refresh cooldown: when upd4 is empty and refresh.state is recent unreachable, do_apply must NOT spawn background nslookup storm
+        (self.state_dir / "upd4").unlink(missing_ok=True)
+        (self.state_dir / "upd6").unlink(missing_ok=True)
+        (self.state_dir / "refresh.state").write_text(f"unreachable|{int(time.time())}|223.5.5.5\n", encoding="utf-8")
+        cooldown_sentinel = self.base / "cooldown_ns.log"
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{cooldown_sentinel}"\n'
+            "exit 1\n",
+        )
+        r_cd = self.run_ps5block("apply", extra_env=preset_env)
+        self.assertEqual(r_cd.returncode, 0, r_cd.stderr)
+        time.sleep(0.2)
+        self.assertFalse(cooldown_sentinel.exists(), "do_apply must skip background refresh during 5-min unreachable cooldown")
+
+        # 4. Verify v2.4.0 LuCI / rpcd / ACL / Relapse non-blocking handoff contracts
+        rpcd_src = (REPO_ROOT / "src/usr/libexec/rpcd/ps5block").read_text(encoding="utf-8")
+        acl_data = json.loads((REPO_ROOT / "src/usr/share/rpcd/acl.d/luci-app-ps5block.json").read_text(encoding="utf-8"))
+        luci_src = LUCI_MAIN_JS.read_text(encoding="utf-8")
+        relapse_src = RELAPSE_JS.read_text(encoding="utf-8")
+        self.assertIn('"preset": { "mode": "str" }', rpcd_src)
+        self.assertIn("preset", acl_data["luci-app-ps5block"]["write"]["ubus"]["ps5block"])
+        self.assertIn("method: 'preset'", luci_src)
+        self.assertIn("renderPresetCard", luci_src)
+        self.assertIn("Enable Pure LAN Minimal Mode", luci_src)
+        self.assertIn("Enable Online Protection & Jailbreak", luci_src)
+        self.assertIn("Pure LAN instant NXDOMAIN", luci_src)
+        self.assertIn("Router uhttpd cert (reused)", luci_src)
+        self.assertIn("fetch(dest, { mode: 'no-cors', cache: 'no-store' })", relapse_src)
 
 
 

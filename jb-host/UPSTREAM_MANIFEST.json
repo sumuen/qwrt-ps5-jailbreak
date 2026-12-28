@@ -40,7 +40,7 @@
       "bundled_files": [
         {
           "path": "jb-host/www/relapse/src/main.js",
-          "sha256": "a560e6743fdff4f8b2175a3d7b2289810785c90ce53e122b53e73d782ba5a472"
+          "sha256": "54890a1497872b2197bd465830e7f72882fe73147b748c545c690e27c2f88111"
         },
         {
           "path": "jb-host/www/relapse/src/misc.js",

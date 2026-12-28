@@ -12,14 +12,14 @@
 - **实测机器**：
   - 路由器：京东云 BE6500（`JDCloud BE6500`，高通 `ipq53xx` / `aarch64_cortex-a53`），固件 **QWRT `25.12.2`**（`R26.10.3 / QSDK 12.5`，Linux `5.4.213`，`fw4`）
   - PS5：日版 PS5 Slim **FW `13.60`** 与日版锁区 PS5 **FW `14.00.00.39`**
-- **空间需求**：标准包约 `5.8 MB`（建议 `/overlay` 剩余 `≥ 10 MB`）；16 MB 小闪存路由可选约 `75 KB` 的零二进制精简包 `luci-app-ps5block-core`。
-- **必需依赖库与实测版本**（现代 `fw4` 固件通常已内置，缺项用 `opkg` / `apk` 补装）：
+- **空间需求**：标准包约 `5.8 MB`（建议 `/overlay` 剩余 `≥ 10 MB`）；16 MB 小闪存路由可选约 `122 KB` 的零二进制精简包 `luci-app-ps5block-core`。
+- **必需依赖库与实测版本**（现代 `fw4` 固件通常已内置，**无需额外安装 `openssl-util`**；缺项用 `opkg` / `apk` 补装）：
 
 | 必需组件 / 依赖库 | 最低建议 | 实测版本（QWRT `25.12.2`） | 用途 |
 | :--- | :--- | :--- | :--- |
 | `firewall4`（`fw4`）+ `nftables` | `fw4` / `nftables ≥ 1.0` | `firewall4 2023-09-01` / `nftables-json 1.0.8` | 三层防更新、透明引流与规则持久化 |
 | `uhttpd` + TLS 后端 | 支持 HTTPS 与 CGI | `uhttpd 2025-10-03` + `libustream-openssl` | 本地双端口离线托管与纯 Shell CGI 载荷直推 |
-| `openssl-util` 或 `px5g`（`px5g-mbedtls`） | 二选一即可 | `openssl-util 3.0.22` / `px5g-mbedtls` | 自动签发 `:18443` 自签 SAN 证书（原生兼容 OpenWrt / ImmortalWrt `luci-ssl` 自带 `px5g`） |
+| 证书工具（自动三级兜底，免手装） | `openssl` / `px5g` / `/etc/uhttpd.crt` 任一即可 | `openssl-util 3.0.22` / `px5g-mbedtls` / 既有证书复用 | 自动签发或复用本机 `:18443` 证书（兼容不含 `openssl-util` 的精简 OpenWrt / ImmortalWrt） |
 | `dnsmasq` / `dnsmasq-full` | `dnsmasq ≥ 2.86` | `dnsmasq-full 2.93` | PS5 专用独立 DNS 转发与 5 个用户指南域名劫持 |
 | `luci-base` + `rpcd` | OpenWrt `22.03+` LuCI | `luci-base 26.274` / `rpcd 2024-09-17` / `uhttpd-mod-ubus` | LuCI 后台界面与 ubus 接口 |
 | `busybox` | OpenWrt 内置 | `BusyBox 1.33.2` | POSIX Shell、`awk`、`nc`、`sha256sum` |
@@ -65,13 +65,15 @@
 
 ## 功能简介
 
+- **小白友好双场景一键模式**（首页直接二选一，免折腾 20+ 项网络开关）：
+  - **联网防更新 + 越狱（主力路由推荐）**：DNS + DoT/DoH + IPv4/IPv6 三层拦截索尼更新，家里其他设备正常上网，兼容 OpenClash、无线中继按 IP 拦截与高通 ECM / 联发科硬件加速。
+  - **纯局域网精简越狱（副路由 / 离线 / 小白最省心）**：物理级切断 PS5 外网，隔离 `:5553` 对非越狱域名直接秒回 `NXDOMAIN`（`local=/#/`），彻底免除外网拉取更新 IP 列表与离线告警，大幅加快离线环境下 Payload Manager 的启动响应。
 - **日版锁区 PS5 专项优化**：
   - 内置 45 条官方 IEEE Sony 网卡前缀，涵盖新款 Slim / Pro，新机插网线 2 秒自动识别并封死更新。
   - 后台按需开启越狱后自动安装简体中文（`ps5-syslang v0.3b`）与 FTP（`ftpsrv v0.23`），重启自动保持中文、免 U 盘传文件，默认关闭。
   - 内置开源纯注册表远程游玩激活与 8 位配对码弹窗载荷（源码见 [`extras-src/`](extras-src/)），重启不掉账号、不丢存档。
   - 内置 `ELNA00001` 离线安装器，越狱后在路由器后台一键安装 14.xx 媒体栏离线入口，后续无需再进设置翻用户指南。
-- **三层防系统/游戏误升级**：DNS + DoT/DoH + IPv4/IPv6 全链路拦截，兼容 OpenClash、无线中继按 IP 拦截与高通 ECM 硬件加速。
-- **路由器离线越狱**：PS5 打开「用户指南」直接离线越狱，支持 FW `≤ 13.60`（Relapse，引擎 ufm42/wobkot）与 FW `14.00–14.42`（ElNino），无需电脑与外网。
+- **路由器离线越狱**：PS5 打开「用户指南」直接离线越狱，支持 FW `≤ 13.60`（Relapse，引擎 ufm42/wobkot，非阻塞快速拉起 `Payload Manager`）与 FW `14.00–14.42`（ElNino），无需电脑与外网。
 - **双模式载荷加载**：默认自动拉起内置 `Payload Manager v0.6.6` 执行机内自启；也可切换路由器目录直推模式，把 `.elf` / `.bin` 放入 `/etc/ps5block/payloads/` 按序免 U 盘自动注入，带下载回执确认与防死机冷却，增删实时生效。
 - **原生 PS5 双语界面与防误触**：默认简体中文，按手柄 `△` 切换英文；已越狱自动拦截重复启动。
 
@@ -80,12 +82,12 @@
 1. **下载安装包**（前往 [**Releases**](https://github.com/sumuen/qwrt-ps5-jailbreak/releases)，默认选约 `5.8 MB` 的标准包）：
    - QWRT / ImmortalWrt / iStoreOS / OpenWrt `22.03–24.10`（`fw4`）→ 下载 `luci-app-ps5block_*_all.ipk`
    - 官方 OpenWrt `25.12+`（`fw4`）→ 下载 `luci-app-ps5block-*.apk`
-   - 16 MB 小闪存路由器或纯代码审计用户，可选同页约 `75 KB` 的零二进制精简包 `luci-app-ps5block-core`。
+   - 16 MB 小闪存路由器或纯代码审计用户，可选同页约 `122 KB` 的零二进制精简包 `luci-app-ps5block-core`。
 2. **安装到路由器**：
    - `.ipk`：打开路由器后台 **系统 → 软件包 → 上传软件包** 安装。
    - `.apk`：SSH 登录路由器执行 `apk add --allow-untrusted luci-app-ps5block-*.apk`。
 3. **开启功能**：
-   - 打开路由器后台 **服务 → PS5 越狱**，点击 **一键开启越狱与防护**，确认 PS5 在主机列表中显示「已接管」。
+   - 打开路由器后台 **服务 → PS5 越狱**，按需一键点击 **「一键开启：联网防更新 + 越狱」**（主力路由）或 **「一键开启：纯局域网精简越狱」**（副路由/纯离线），确认 PS5 在主机列表中显示「已接管」。
 4. **PS5 越狱与装机**：
    - PS5 网络保持自动获取，或将 DNS 设为路由器 IP。
    - 进入 **设置 → 用户指南与健康安全 → 用户指南**，首次确认证书后按 `×` 离线越狱。

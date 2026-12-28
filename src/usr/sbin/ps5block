@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.7"
+VERSION="2.4.0"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
@@ -48,6 +48,8 @@ JB_CERT_DIR="${PS5BLOCK_JB_CERT_DIR:-/etc/ps5block}"
 JB_CERT_FILE="$JB_CERT_DIR/jb-host.crt"
 JB_KEY_FILE="$JB_CERT_DIR/jb-host.key"
 JB_CERT_META_FILE="$JB_CERT_DIR/jb-host.meta"
+JB_UHTTPD_CERT_FALLBACK="${PS5BLOCK_UHTTPD_CERT:-}"
+JB_UHTTPD_KEY_FALLBACK="${PS5BLOCK_UHTTPD_KEY:-}"
 JB_CGI_DIR="${PS5BLOCK_JB_CGI_DIR:-/usr/libexec/ps5block}"
 JB_HTTP_STAGE="$STATE_DIR/jb-http-root"
 JB_HTTPS_STAGE="$STATE_DIR/jb-https-root"
@@ -187,6 +189,66 @@ lan_only_mode() {
 	case "$(cfg lan_only 0)" in
 		1|on|true) echo 1 ;;
 		*) echo 0 ;;
+	esac
+}
+
+# High-level beginner scenario preset classification:
+#   lan_minimal - Pure LAN WAN-cut + no L3 external polling (offline/secondary routers, zero timeout/warning)
+#   online      - Main router safe mode (DNS + DoT/DoH + L3 update blocking, other LAN devices unaffected)
+#   custom      - Any other manual combination (or global mode)
+work_mode_detect() {
+	local mode lo l3 dns_b
+	mode="$(cfg mode ip)"
+	lo="$(lan_only_mode)"
+	l3="$(layer l3_block)"
+	dns_b="$(layer dns_block)"
+	if [ "$mode" != "global" ] && [ "$lo" = "1" ] && [ "$l3" = "0" ]; then
+		echo "lan_minimal"
+	elif [ "$mode" != "global" ] && [ "$lo" = "0" ] && [ "$l3" = "1" ] && [ "$dns_b" = "1" ]; then
+		echo "online"
+	else
+		echo "custom"
+	fi
+}
+
+do_preset() { # $1 = online | lan_minimal
+	local cur_mode
+	cur_mode="$(cfg mode ip)"
+	case "$1" in
+		online)
+			uci set ps5block.main.enabled=1
+			uci set ps5block.main.jb_host_enabled=1
+			[ "$cur_mode" = "global" ] && uci set ps5block.main.mode=ip
+			uci set ps5block.main.autodetect=1
+			uci set ps5block.main.lan_only=0
+			uci set ps5block.main.dns_block=1
+			uci set ps5block.main.force_dns=1
+			uci set ps5block.main.block_dot=1
+			uci set ps5block.main.block_doh=1
+			uci set ps5block.main.l3_block=1
+			uci commit ps5block
+			rm -f "$REFRESH_STATE_FILE"
+			do_apply
+			;;
+		lan_minimal)
+			uci set ps5block.main.enabled=1
+			uci set ps5block.main.jb_host_enabled=1
+			[ "$cur_mode" = "global" ] && uci set ps5block.main.mode=ip
+			uci set ps5block.main.autodetect=1
+			uci set ps5block.main.lan_only=1
+			uci set ps5block.main.dns_block=1
+			uci set ps5block.main.force_dns=1
+			uci set ps5block.main.block_dot=0
+			uci set ps5block.main.block_doh=0
+			uci set ps5block.main.l3_block=0
+			uci commit ps5block
+			rm -f "$REFRESH_STATE_FILE"
+			do_apply
+			;;
+		*)
+			log "ERROR: unknown preset '$1' (expected online or lan_minimal)"
+			return 1
+			;;
 	esac
 }
 
@@ -940,11 +1002,30 @@ jb_px5g_bin() {
 	return 0
 }
 
+jb_uhttpd_cert_paths() { # prints: <cert_path>|<key_path> if a readable non-empty local router uhttpd cert pair exists
+	local c="$JB_UHTTPD_CERT_FALLBACK" k="$JB_UHTTPD_KEY_FALLBACK"
+	if [ -z "$c" ] && [ -z "${PS5BLOCK_UHTTPD_CERT+x}" ]; then
+		c="$(uci -q get uhttpd.main.cert 2>/dev/null)"
+		[ -n "$c" ] || c="/etc/uhttpd.crt"
+	fi
+	if [ -z "$k" ] && [ -z "${PS5BLOCK_UHTTPD_KEY+x}" ]; then
+		k="$(uci -q get uhttpd.main.key 2>/dev/null)"
+		[ -n "$k" ] || k="/etc/uhttpd.key"
+	fi
+	if [ -n "$c" ] && [ -n "$k" ] && [ -s "$c" ] && [ -r "$c" ] && [ -s "$k" ] && [ -r "$k" ]; then
+		printf '%s|%s\n' "$c" "$k"
+		return 0
+	fi
+	return 1
+}
+
 jb_cert_tool() {
 	if command -v openssl >/dev/null 2>&1; then
 		echo "openssl"
 	elif [ -n "$(jb_px5g_bin)" ]; then
 		echo "px5g"
+	elif jb_uhttpd_cert_paths >/dev/null 2>&1; then
+		echo "uhttpd-reuse"
 	else
 		echo "none"
 	fi
@@ -955,6 +1036,11 @@ jb_cert_meta_lan_ip() {
 	awk -F= '$1 == "lan_ip" { print $2; exit }' "$JB_CERT_META_FILE" 2>/dev/null
 }
 
+jb_cert_meta_tool() {
+	[ -r "$JB_CERT_META_FILE" ] || return 0
+	awk -F= '$1 == "tool" { print $2; exit }' "$JB_CERT_META_FILE" 2>/dev/null
+}
+
 jb_cert_expiry() {
 	[ -r "$JB_CERT_FILE" ] || return 0
 	command -v openssl >/dev/null 2>&1 || return 0
@@ -962,7 +1048,7 @@ jb_cert_expiry() {
 }
 
 jb_cert_valid() { # $1=lan_ip
-	local txt meta_ip
+	local txt meta_ip meta_tool
 	[ -s "$JB_CERT_FILE" ] && [ -s "$JB_KEY_FILE" ] || return 1
 	if command -v openssl >/dev/null 2>&1; then
 		txt="$(openssl x509 -in "$JB_CERT_FILE" -noout -text 2>/dev/null)" || return 1
@@ -971,7 +1057,11 @@ jb_cert_valid() { # $1=lan_ip
 		openssl x509 -in "$JB_CERT_FILE" -noout -checkend 86400 >/dev/null 2>&1 || return 1
 		return 0
 	fi
-	# Without openssl CLI (px5g-only OpenWrt/ImmortalWrt), verify LAN IP via sidecar meta when present
+	# Without openssl CLI (px5g-only or uhttpd-reuse OpenWrt/ImmortalWrt), verify LAN IP via sidecar meta when present
+	meta_tool="$(jb_cert_meta_tool)"
+	if [ "$meta_tool" = "uhttpd-reuse" ] && [ -n "$(jb_px5g_bin)" ]; then
+		return 1
+	fi
 	meta_ip="$(jb_cert_meta_lan_ip)"
 	if [ -n "$meta_ip" ] && [ "$meta_ip" != "$1" ]; then
 		return 1
@@ -1087,13 +1177,29 @@ jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
 		return 1
 	fi
 
+	# 3rd fallback: on stripped ImmortalWrt/OpenWrt builds with libustream-openssl (no openssl-util and no px5g),
+	# reuse the router's own device-unique LuCI TLS certificate (/etc/uhttpd.crt + .key) so :18443 still starts
+	# without ever bundling a shared static private key.
+	local u_pair u_crt u_key
+	if u_pair="$(jb_uhttpd_cert_paths)"; then
+		IFS='|' read -r u_crt u_key <<EOF
+$u_pair
+EOF
+		if cp "$u_crt" "$JB_CERT_FILE.tmp" 2>/dev/null && cp "$u_key" "$JB_KEY_FILE.tmp" 2>/dev/null \
+			&& [ -s "$JB_CERT_FILE.tmp" ] && [ -s "$JB_KEY_FILE.tmp" ]; then
+			jb_cert_commit "$lan_ip" "uhttpd-reuse" "reused $u_crt"
+			return 0
+		fi
+		rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
+	fi
+
 	rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
 	if command -v openssl >/dev/null 2>&1; then
 		jb_set_error "openssl failed to generate jb-host TLS cert"
 		log "ERROR: failed to generate jb-host TLS cert"
 	else
-		jb_set_error "neither openssl nor px5g found; install openssl-util or px5g-mbedtls"
-		log "ERROR: neither openssl nor px5g found for jb-host cert (install openssl-util or px5g-mbedtls)"
+		jb_set_error "neither openssl nor px5g found (and no /etc/uhttpd.crt to reuse); install openssl-util or px5g-mbedtls"
+		log "ERROR: neither openssl nor px5g found (and no /etc/uhttpd.crt to reuse) for jb-host cert (install openssl-util or px5g-mbedtls)"
 	fi
 	return 1
 }
@@ -1600,12 +1706,13 @@ dns_v6_guard_needed() {
 }
 
 dns_forwarder_conf() {
-	local srvs s d jb_on lan_ip up_tgt devs dev
+	local srvs s d jb_on lan_ip up_tgt devs dev lan_only
 	srvs="$(dns_servers)"
 	jb_on="$(jb_enabled)"
 	lan_ip="$(lan_primary_ip)"
 	up_tgt="$(upstream_dns_target)"
 	devs="$(lan_devices)"
+	lan_only="$(lan_only_mode)"
 	echo "port=$DNS_FWD_PORT"
 	# Dual-stack LAN-only binding via bind-dynamic + interface=<lan_dev> + except-interface=lo:
 	# - Serves IPv4 and IPv6 (ULA/GUA/fe80::) on LAN interfaces automatically and tracks prefix updates
@@ -1627,7 +1734,11 @@ dns_forwarder_conf() {
 	# Zero cache so :5553 never serves stale records in front of OpenClash Fake-IP / AdGuardHome / SmartDNS
 	echo "cache-size=0"
 	echo "pid-file=$DNS_FWD_PID"
-	if [ -n "$srvs" ]; then
+	if [ "$lan_only" = "1" ]; then
+		# Pure LAN mode: never forward external queries upstream; return instant NXDOMAIN (<1ms) for all non-JB
+		# domains so PS5 Payload Manager's startup repo refresh fails fast instead of blocking 15-30s on WAN drop.
+		echo "local=/#/"
+	elif [ -n "$srvs" ]; then
 		for s in $srvs; do
 			echo "server=$s"
 		done
@@ -1635,7 +1746,7 @@ dns_forwarder_conf() {
 		# Auto-detected active router upstream DNS (stock dnsmasq / OpenClash / Nikki / AdGuardHome / SmartDNS / MosDNS)
 		echo "server=$up_tgt"
 	fi
-	if [ "$(layer dns_block)" = "1" ]; then
+	if [ "$lan_only" != "1" ] && [ "$(layer dns_block)" = "1" ]; then
 		for d in $(effective_domains | grep -E '[a-z]' | sort -u); do
 			if [ "$jb_on" = "1" ] && is_jb_domain "$d"; then
 				continue
@@ -2448,17 +2559,23 @@ do_apply() {
 	flush_offload
 	cron_sync 1
 	case "$mode" in
-		ip)     log "enabled: mode=ip ips=$(cat "$STATE_DIR/console_ips") repeater_block=$(cfg repeater_block 0)" ;;
-		mac)    log "enabled: mode=mac consoles=$(cat "$STATE_DIR/consoles") repeater_block=$(cfg repeater_block 0)" ;;
-		global) log "enabled: mode=global" ;;
+		ip)     log "enabled: mode=ip work_mode=$(work_mode_detect) ips=$(cat "$STATE_DIR/console_ips") repeater_block=$(cfg repeater_block 0)" ;;
+		mac)    log "enabled: mode=mac work_mode=$(work_mode_detect) consoles=$(cat "$STATE_DIR/consoles") repeater_block=$(cfg repeater_block 0)" ;;
+		global) log "enabled: mode=global work_mode=$(work_mode_detect)" ;;
 	esac
 
 	if [ "$(layer l3_block)" = "1" ]; then
-		local age now last
+		local age now last rf_st="" rf_ts=0 rf_rest=""
 		now="$(date +%s)"; last="$(cat "$STATE_DIR/refreshed" 2>/dev/null || echo 0)"
 		age=$(( now - last ))
-		[ "$age" -gt $(( $(interval) * 60 )) ] && \
+		if [ -r "$REFRESH_STATE_FILE" ]; then
+			IFS='|' read -r rf_st rf_ts rf_rest < "$REFRESH_STATE_FILE" 2>/dev/null || true
+			case "$rf_ts" in ''|*[!0-9]*) rf_ts=0 ;; esac
+		fi
+		# Avoid spamming 4s unreachable refresh probes on every apply when the router is offline (5 min cooldown)
+		if [ "$age" -gt $(( $(interval) * 60 )) ] && { [ "$rf_st" != "unreachable" ] || [ $(( now - rf_ts )) -ge 300 ]; }; then
 			( QUIET=1 /usr/sbin/ps5block refresh >/dev/null 2>&1 & )
+		fi
 	fi
 	[ -n "$dns_err" ] && return 1
 	return 0
@@ -3511,6 +3628,7 @@ $(uci_section_map_from_show "$_oc_show" "openclash.config.")
 	json_add_string pkg_manager "$(pkg_manager_detect)"
 	json_add_boolean enabled "$enabled"
 	json_add_string mode "$mode"
+	json_add_string work_mode "$(work_mode_detect)"
 	json_add_boolean autodetect "$(cfg autodetect 1)"
 	json_add_int payload_port "$(payload_port)"
 	json_add_int pldmgr_port "$(pldmgr_port)"
@@ -4269,6 +4387,8 @@ EOF
 	fi
 
 	# Purely-local IPv6 anti-leak self-check summary (4 live items for LuCI Overview & CLI)
+	local lan_minimal_v6_ok=0
+	[ "$lan_only_act" = "1" ] && [ "$l3_en" != "1" ] && lan_minimal_v6_ok=1
 	if [ "$enabled" != "1" ]; then
 		ipv6_overall="off"
 	elif [ "$oc_run" = "1" ] && { [ "$oc_v6_hijack_ok" != "1" ] || [ "$oc_v4_hijack_ok" != "1" ]; }; then
@@ -4277,9 +4397,9 @@ EOF
 		ipv6_overall="bad"
 	elif [ "$lan_v6_on" = "0" ] && [ "$oc_v6_en" = "0" ]; then
 		ipv6_overall="ipv4_only"
-	elif [ "$v6_aaaa_res" = "blocked" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
+	elif [ "$v6_aaaa_res" = "blocked" ] && [ "$dns_v6_active" = "1" ] && { [ "$lan_minimal_v6_ok" = "1" ] || { [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; }; }; then
 		ipv6_overall="ok"
-	elif [ "$fast_mode" = "1" ] && [ "$v6_aaaa_res" = "skipped" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
+	elif [ "$fast_mode" = "1" ] && [ "$v6_aaaa_res" = "skipped" ] && [ "$dns_v6_active" = "1" ] && { [ "$lan_minimal_v6_ok" = "1" ] || { [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; }; }; then
 		ipv6_overall="checking"
 	else
 		ipv6_overall="warn"
@@ -4415,7 +4535,7 @@ EOF
 		if [ "$lan_v6_on" = "1" ] && { [ "$v6_aaaa_res" = "resolves" ] || [ "$v6_aaaa_res" = "nodata" ]; }; then
 			json_add_string "" "ipv6_aaaa_not_blocked"
 		fi
-		if [ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ]; then
+		if [ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ] && [ "$lan_minimal_v6_ok" != "1" ]; then
 			json_add_string "" "ip_mode_ipv6_lan"
 		fi
 		[ "$dns_block_en" = "1" ] && [ "$dns_sink_act" != "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
@@ -5548,7 +5668,7 @@ EOF
 		echo "- Other Plugins: PassWall=$(diag_plugin_state passwall "$tbls") PassWall2=$(diag_plugin_state passwall2 "$tbls") HomeProxy=$(diag_plugin_state homeproxy "$tbls") Nikki/Mihomo=$(diag_plugin_state nikki "$tbls") SSR+=$ssr_st AdGuardHome=$(diag_plugin_state adguardhome "$tbls") SmartDNS=$(diag_plugin_state smartdns "$tbls") MosDNS=$(diag_plugin_state mosdns "$tbls")"
 		echo ""
 		echo "## 4. ps5block Runtime, IPv6 Check & Recent Logs"
-		echo "- State: enabled=$st_en mode=$st_mode lan_only=$(lan_only_mode) applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy,cert_tool=${jb_ctool:-none})${rf_st:+ refresh=$rf_st}"
+		echo "- State: enabled=$st_en mode=$st_mode work_mode=$(work_mode_detect) lan_only=$(lan_only_mode) applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy,cert_tool=${jb_ctool:-none})${rf_st:+ refresh=$rf_st}"
 		echo "- Consoles (OUI-masked): total=$c_total active=$c_act [${c_summary:-none}]"
 		echo "- IPv6 Check: overall=$v6_ov aaaa=$v6_aaaa(:${v6_sp:-5554}) dns_v6=$v6_dr(active=$v6_da,pkts=$v6_dp,leak=$v6_dl) l3_v6=$v6_l3s(active=$v6_l3a,upd6=$v6_u6) oc_v4_ok=$v6_oc4 oc_v6_ok=$v6_oc6"
 		echo "- Warnings: ${warns:-none}"
@@ -5596,6 +5716,7 @@ ps5block $VERSION - PlayStation 5 update blocker (QWRT / OpenClash edition)
 
 Usage: ps5block <command>
   enable | disable                turn blocking on/off
+  preset <online|lan_minimal>     apply beginner scenario preset (main router online vs pure-LAN offline)
   mode <ip|mac|global>            block by console IP, console MAC, or whole LAN
   lan-only <on|off>               cut all console WAN egress (keep router jb-host & LAN PCs)
   repeater-block <on|off>         temporarily block updates for all devices behind repeater(s)
@@ -5640,6 +5761,7 @@ cmd="$1"; [ $# -gt 0 ] && shift
 case "$cmd" in
 	enable)        uci set ps5block.main.enabled=1; uci commit ps5block; with_lock do_apply ;;
 	disable)       uci set ps5block.main.enabled=0; uci commit ps5block; with_lock do_apply ;;
+	preset)        with_lock do_preset "$1" ;;
 	mode)          case "$1" in ip|mac|global) uci set ps5block.main.mode="$1"; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
 	lan-only)      case "$1" in 1|on|true) uci set ps5block.main.lan_only=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.lan_only=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;
 	repeater-block) case "$1" in 1|on|true) uci set ps5block.main.repeater_block=1; uci commit ps5block; with_lock do_apply ;; 0|off|false) uci set ps5block.main.repeater_block=0; uci commit ps5block; with_lock do_apply ;; *) usage; exit 1 ;; esac ;;

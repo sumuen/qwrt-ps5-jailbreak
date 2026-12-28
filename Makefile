@@ -10,7 +10,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ps5block
-PKG_VERSION:=2.3.7
+PKG_VERSION:=2.4.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=LicenseRef-MITNC-1.1

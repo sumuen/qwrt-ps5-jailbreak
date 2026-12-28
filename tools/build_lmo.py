@@ -935,6 +935,33 @@ NEW_ZH = {
     "Tool: %s": "签发工具：%s",
     "Optional. Leave empty to auto-probe WAN DNS plus domestic/global fallbacks (223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8).":
         "可选。留空将自动探测路由器 WAN 上游 DNS 及国内外公共 DNS（223.5.5.5、119.29.29.29、1.1.1.1、8.8.8.8）并跳过超时节点。",
+    'No TLS certificate tool (openssl, px5g, or /etc/uhttpd.crt) found on this router. Install openssl-util or px5g-mbedtls, then click "Re-apply rules" in Status & Diagnostics.':
+        "路由器缺少 TLS 证书工具（openssl、px5g 与本机 /etc/uhttpd.crt 均不可用），离线越狱 HTTPS 服务无法启动。请安装 openssl-util 或 px5g-mbedtls 后在「运行状态」点击「重新应用规则」。",
+    "Pure LAN Minimal (WAN cut)": "纯局域网精简（断外网）",
+    "Pure LAN Minimal Jailbreak": "纯局域网精简越狱",
+    "Online Protection + Jailbreak": "联网防更新 + 越狱",
+    "Custom": "自定义",
+    "Router uhttpd cert (reused)": "复用路由既有证书",
+    "Scene mode": "场景模式",
+    "Main router · Recommended": "主力路由推荐",
+    "Offline / Beginner · Simplest": "副路由 / 小白最省心",
+    "Blocks Sony updates via DNS, DoT/DoH, and L3 IPs while keeping internet working for all other LAN devices and OpenClash.":
+        "通过 DNS / DoT / DoH / L3 三层拦截索尼更新，家里其他设备正常上网且兼容 OpenClash。",
+    "Cuts PS5 WAN access directly and answers non-jailbreak DNS with instant NXDOMAIN — no L3 IP polling, faster Payload Manager launch, zero offline warnings.":
+        "直接切断 PS5 外网并对非越狱域名秒回 NXDOMAIN，免拉更新 IP 列表、Payload Manager 拉起更快、彻底零离线告警。",
+    "Enable Online Protection & Jailbreak": "一键开启：联网防更新 + 越狱",
+    "Enable Pure LAN Minimal Mode": "一键开启：纯局域网精简越狱",
+    "Switch to Pure LAN Minimal": "切换纯局域网精简",
+    "Switch to Online Protection": "切换联网防更新",
+    "Pure LAN WAN cut": "纯局域网已断外网",
+    "Pure LAN minimal mode cuts PS5 WAN egress directly; external L3 IP polling is skipped.":
+        "纯局域网精简模式已直接切断 PS5 外网出站，免除 L3 外网更新 IP 轮询与离线超时。",
+    "Pure LAN instant NXDOMAIN": "纯局域网秒回 NXDOMAIN",
+    "Quick Scenario Presets": "一键场景模式（小白推荐）",
+    "Pick one beginner-friendly scenario below to configure all firewall and DNS options automatically. Fine-grained toggles remain available in the form below.":
+        "直接按使用场景二选一即可自动配好全部防火墙与 DNS 项；进阶玩家仍可在下方表单逐项微调。",
+    "Re-apply Online Protection": "重新应用联网防更新",
+    "Re-apply Pure LAN Minimal": "重新应用纯局域网精简",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

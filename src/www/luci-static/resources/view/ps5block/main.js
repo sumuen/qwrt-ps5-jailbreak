@@ -13,6 +13,7 @@ var callApply = rpc.declare({ object: 'ps5block', method: 'apply', expect: { '':
 var callRefresh = rpc.declare({ object: 'ps5block', method: 'refresh', expect: { '': {} } });
 var callFlushOffload = rpc.declare({ object: 'ps5block', method: 'flush_offload', expect: { '': {} } });
 var callToggle = rpc.declare({ object: 'ps5block', method: 'toggle', params: [ 'enabled' ], expect: { '': {} } });
+var callPreset = rpc.declare({ object: 'ps5block', method: 'preset', params: [ 'mode' ], expect: { '': {} } });
 var callLanOnly = rpc.declare({ object: 'ps5block', method: 'lan_only', params: [ 'enabled' ], expect: { '': {} } });
 var callRepeaterBlock = rpc.declare({ object: 'ps5block', method: 'repeater_block', params: [ 'enabled' ], expect: { '': {} } });
 var callJbToggle = rpc.declare({ object: 'ps5block', method: 'jb_toggle', params: [ 'enabled' ], expect: { '': {} } });
@@ -103,7 +104,14 @@ var PAGE_CSS = [
 	'.ps5jb-pref-label { flex: 0 0 220px; font-weight: 600; padding-top: 4px; }',
 	'.ps5jb-pref-ctrl { flex: 1 1 280px; min-width: 0; }',
 	'.ps5jb-pref-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; }',
-	'@media (max-width: 720px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } .ps5jb-pref-label { flex: 1 1 100%; padding-top: 0; } .ps5jb-diag-table { table-layout: auto; } .ps5jb-diag-table .ps5jb-col-key { width: auto; } .ps5jb-diag-table .ps5jb-col-state { width: auto; } .ps5jb-diag-table .ps5jb-col-detail { width: auto; } }'
+	'.ps5jb-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }',
+	'.ps5jb-mode-card { border: 1px solid rgba(128,128,128,.32); border-radius: 8px; padding: 12px 14px; background: rgba(128,128,128,.05); display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }',
+	'.ps5jb-mode-card.is-current { border-color: rgba(46,125,50,.65); background: rgba(46,125,50,.09); }',
+	'.ps5jb-mode-card.is-current-lan { border-color: rgba(21,101,192,.65); background: rgba(21,101,192,.09); }',
+	'.ps5jb-mode-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }',
+	'.ps5jb-mode-title { font-size: 1.02em; font-weight: 700; }',
+	'.ps5jb-mode-desc { font-size: .88em; opacity: .84; line-height: 1.5; }',
+	'@media (max-width: 720px) { .ps5jb-grid, .ps5jb-mode-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } .ps5jb-pref-label { flex: 1 1 100%; padding-top: 0; } .ps5jb-diag-table { table-layout: auto; } .ps5jb-diag-table .ps5jb-col-key { width: auto; } .ps5jb-diag-table .ps5jb-col-state { width: auto; } .ps5jb-diag-table .ps5jb-col-detail { width: auto; } }'
 ].join('\n');
 
 /* HTTP LAN-safe clipboard copy: uses navigator.clipboard on HTTPS and falls back to execCommand('copy') over plain HTTP. */
@@ -360,6 +368,18 @@ function modeLabel(mode) {
 	return _('consoles by MAC');
 }
 
+function workModeLabel(wm) {
+	if (wm === 'lan_minimal') return _('Pure LAN Minimal (WAN cut)');
+	if (wm === 'online') return _('Online Protection + Jailbreak');
+	return _('Custom');
+}
+
+function certToolLabel(tool) {
+	if (tool === 'uhttpd-reuse') return _('Router uhttpd cert (reused)');
+	if (!tool || tool === 'none') return _('Missing');
+	return tool;
+}
+
 function jbModeLabel(m) {
 	if (m === 'elnino') return _('ElNino only (14.00–14.42)');
 	if (m === 'relapse') return _('Relapse only (≤ 13.60)');
@@ -462,7 +482,7 @@ function warningText(code) {
 	case 'jb_host_root_missing':
 		return _('Jailbreak static files directory %s is missing index.html. Check the path in Basic Settings.').format(arg1);
 	case 'jb_host_missing_cert_tool':
-		return _('No TLS certificate tool (openssl or px5g) found on this router. Install openssl-util or px5g-mbedtls, then click "Re-apply rules" in Status & Diagnostics.');
+		return _('No TLS certificate tool (openssl, px5g, or /etc/uhttpd.crt) found on this router. Install openssl-util or px5g-mbedtls, then click "Re-apply rules" in Status & Diagnostics.');
 	case 'jb_host_not_running':
 		return _('One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'jb_payload_dir_empty':
@@ -1241,6 +1261,7 @@ return view.extend({
 		var jb = st.jb_host || {}, R = st.repeater_shield || {}, consoles = st.consoles || [];
 		var physicalConsoles = groupPhysicalConsoles(consoles);
 		var global = st.mode === 'global';
+		var workMode = st.work_mode || ((st.layers && st.layers.lan_only && st.layers.lan_only.enabled && !(st.layers.l3 && st.layers.l3.enabled)) ? 'lan_minimal' : 'online');
 		var activeConsoles = physicalConsoles.filter(function(c) { return c.active; }).length;
 		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
 		var jbHttpPort = jb.http_port || 18080;
@@ -1271,6 +1292,8 @@ return view.extend({
 			pill(blkPillKind, _('Update protection'), blkPillText),
 			pill('info', _('Firmware entry'), jbModeLabel(jb.mode))
 		];
+		if (st.enabled)
+			pills.push(pill(workMode === 'lan_minimal' ? 'info' : 'ok', _('Scene mode'), workModeLabel(workMode)));
 		if (physicalConsoles.length) {
 			var readyCount = 0, waitingCount = 0, unknownCount = 0;
 			physicalConsoles.forEach(function(c) {
@@ -1296,19 +1319,58 @@ return view.extend({
 		}
 		if (st.enabled && !global && R.active)
 			pills.push(pill('warn', _('Repeater shield'), _('Active')));
-		if (st.enabled && !global && st.layers && st.layers.lan_only && st.layers.lan_only.active)
+		if (st.enabled && !global && workMode !== 'lan_minimal' && st.layers && st.layers.lan_only && st.layers.lan_only.active)
 			pills.push(pill('info', _('Pure LAN'), _('WAN cut')));
 		if (this.updateCheckData && this.updateCheckData.result === 0 && this.updateCheckData.update_available)
 			pills.push(pill('info', _('Update'), 'v' + this.updateCheckData.latest_version));
 
+		var applyPreset = function(modeName) {
+			return callPreset(modeName).then(function(res) {
+				if (res && res.result !== 0) {
+					ui.addNotification(null, E('p', [ _('Operation failed: %s').format(res.error || res.result) ]), 'danger');
+					return;
+				}
+				window.location.reload();
+			});
+		};
+
 		var actionBtns = [];
+		var modeCards = null;
 		if (!st.enabled) {
-			actionBtns.push(E('button', {
-				'class': 'cbi-button cbi-button-apply',
-				'click': ui.createHandlerFn(this, function() {
-					return callToggle(true).then(function() { return callJbToggle(true); }).then(function() { window.location.reload(); });
-				})
-			}, _('Enable Jailbreak & Protection')));
+			modeCards = E('div', { 'class': 'ps5jb-mode-grid' }, [
+				E('div', { 'class': 'ps5jb-mode-card' }, [
+					E('div', {}, [
+						E('div', { 'class': 'ps5jb-mode-head' }, [
+							E('span', { 'class': 'ps5jb-mode-title' }, _('Online Protection + Jailbreak')),
+							badge('ok', _('Main router · Recommended'))
+						]),
+						E('div', { 'class': 'ps5jb-mode-desc', 'style': 'margin-top:6px' },
+							_('Blocks Sony updates via DNS, DoT/DoH, and L3 IPs while keeping internet working for all other LAN devices and OpenClash.'))
+					]),
+					E('div', {}, [
+						E('button', {
+							'class': 'cbi-button cbi-button-apply',
+							'click': ui.createHandlerFn(this, function() { return applyPreset('online'); })
+						}, _('Enable Online Protection & Jailbreak'))
+					])
+				]),
+				E('div', { 'class': 'ps5jb-mode-card' }, [
+					E('div', {}, [
+						E('div', { 'class': 'ps5jb-mode-head' }, [
+							E('span', { 'class': 'ps5jb-mode-title' }, _('Pure LAN Minimal Jailbreak')),
+							badge('info', _('Offline / Beginner · Simplest'))
+						]),
+						E('div', { 'class': 'ps5jb-mode-desc', 'style': 'margin-top:6px' },
+							_('Cuts PS5 WAN access directly and answers non-jailbreak DNS with instant NXDOMAIN — no L3 IP polling, faster Payload Manager launch, zero offline warnings.'))
+					]),
+					E('div', {}, [
+						E('button', {
+							'class': 'cbi-button cbi-button-action',
+							'click': ui.createHandlerFn(this, function() { return applyPreset('lan_minimal'); })
+						}, _('Enable Pure LAN Minimal Mode'))
+					])
+				])
+			]);
 		} else if (!jb.enabled) {
 			actionBtns.push(E('button', {
 				'class': 'cbi-button cbi-button-apply',
@@ -1332,6 +1394,20 @@ return view.extend({
 				'target': '_blank',
 				'rel': 'noopener'
 			}, _('Open Jailbreak Page')));
+		}
+
+		if (st.enabled && !global) {
+			if (workMode !== 'lan_minimal') {
+				actionBtns.push(E('button', {
+					'class': 'cbi-button',
+					'click': ui.createHandlerFn(this, function() { return applyPreset('lan_minimal'); })
+				}, _('Switch to Pure LAN Minimal')));
+			} else {
+				actionBtns.push(E('button', {
+					'class': 'cbi-button',
+					'click': ui.createHandlerFn(this, function() { return applyPreset('online'); })
+				}, _('Switch to Online Protection')));
+			}
 		}
 
 		if (st.enabled) {
@@ -1370,9 +1446,12 @@ return view.extend({
 				]),
 				E('span', { 'class': 'ps5jb-meta' }, 'v' + st.version)
 			]),
-			E('div', { 'class': 'ps5jb-pills' }, pills),
-			E('div', { 'class': 'ps5jb-actions' }, actionBtns)
+			E('div', { 'class': 'ps5jb-pills' }, pills)
 		];
+		if (modeCards)
+			cardChildren.push(modeCards);
+		if (actionBtns.length)
+			cardChildren.push(E('div', { 'class': 'ps5jb-actions' }, actionBtns));
 
 		if (st.enabled && jb.active) {
 			cardChildren.push(E('div', { 'class': 'ps5jb-tip' }, [
@@ -2071,15 +2150,17 @@ return view.extend({
 				: _('%s · Hits: %d').format(v6RuleLabel, v6.dns_v6_packets || 0);
 
 			var ocPortCollision = !!(v6.oc_running && (!v6.oc_v6_hijack_ok || !v6.oc_v4_hijack_ok));
+			var isLanMinimal = !!(lanOnlyL.active && !(L.l3 && L.l3.enabled));
 			var v6L3Badge = ocPortCollision ? badge('bad', _('Port :5553 collision!'))
 				: (!st.enabled ? badge('off', _('Off'))
+				: (isLanMinimal ? badge('ok', _('Pure LAN WAN cut'))
 				: (v6.l3_v6_active ? badge('ok', _('Active'))
-				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded')))));
+				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded'))))));
 			var l3RuleName = v6.l3_v6_scope === 'lan' ? 'l3_v6_lan' : 'l3_v6';
-			var v6L3Header = [
-				E('span', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
-			];
-			if (v6.l3_v6_pure_updates)
+			var v6L3Header = isLanMinimal
+				? [ E('span', {}, _('Pure LAN minimal mode cuts PS5 WAN egress directly; external L3 IP polling is skipped.')) ]
+				: [ E('span', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0)) ];
+			if (!isLanMinimal && v6.l3_v6_pure_updates)
 				v6L3Header.push(' ', badge('ok', _('Update-only CDN')));
 			var v6L3Lines = [ E('div', {}, v6L3Header) ];
 			if (v6.oc_running) {
@@ -2151,6 +2232,8 @@ return view.extend({
 		var dnsEngineBadges = [
 			badge(dnsL.sinkhole_running ? 'ok' : (st.enabled ? 'warn' : 'off'), _(':%d PS5 dual-stack').format(jbDnsPort))
 		];
+		if (lanOnlyL.active)
+			dnsEngineBadges.push(badge('info', _('Pure LAN instant NXDOMAIN')));
 		if (st.mode === 'ip')
 			dnsEngineBadges.push(badge(dnsL.v6_guard_running ? 'ok' : (st.enabled ? 'warn' : 'off'), _(':%d IPv6 update-only').format(v6GuardPort)));
 		dnsEngineBadges.push(badge(dnsL.main_dns_clean ? 'ok' : 'warn', dnsL.main_dns_clean ? _('Main dnsmasq zero-pollution') : _('Main dnsmasq has legacy entries')));
@@ -2198,7 +2281,7 @@ return view.extend({
 			statusRow(_('Self-signed TLS'), jb.cert_valid ? badge('ok', _('Valid')) : badge(jb.enabled ? 'warn' : 'off', _('Not generated')), [
 				E('div', {}, [
 					E('code', { 'class': 'ps5jb-code-wrap' }, jb.cert_file || '/etc/ps5block/jb-host.crt'),
-					jb.cert_tool ? (' · ' + _('Tool: %s').format(jb.cert_tool === 'none' ? _('Missing') : jb.cert_tool)) : '',
+					jb.cert_tool ? (' · ' + _('Tool: %s').format(certToolLabel(jb.cert_tool))) : '',
 					jb.cert_expiry ? (' · ' + _('Expires: %s').format(jb.cert_expiry)) : ''
 				]),
 				jb.error ? E('div', { 'class': 'alert-message error', 'style': 'margin:6px 0 0;padding:6px 10px' }, [ jb.error ]) : '',
@@ -2421,6 +2504,62 @@ return view.extend({
 		return E('div', {}, out);
 	},
 
+	renderPresetCard: function(st) {
+		var wm = (st && st.work_mode) || 'custom';
+		var en = !!(st && st.enabled);
+		var applyPreset = function(modeName) {
+			return callPreset(modeName).then(function(res) {
+				if (res && res.result !== 0) {
+					ui.addNotification(null, E('p', [ _('Operation failed: %s').format(res.error || res.result) ]), 'danger');
+					return;
+				}
+				window.location.reload();
+			});
+		};
+		return E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Quick Scenario Presets')),
+				badge(en ? (wm === 'lan_minimal' ? 'info' : 'ok') : 'off', en ? workModeLabel(wm) : _('Off'))
+			]),
+			E('div', { 'class': 'ps5jb-meta' },
+				_('Pick one beginner-friendly scenario below to configure all firewall and DNS options automatically. Fine-grained toggles remain available in the form below.')),
+			E('div', { 'class': 'ps5jb-mode-grid' }, [
+				E('div', { 'class': 'ps5jb-mode-card' + (en && wm === 'online' ? ' is-current' : '') }, [
+					E('div', {}, [
+						E('div', { 'class': 'ps5jb-mode-head' }, [
+							E('span', { 'class': 'ps5jb-mode-title' }, _('Online Protection + Jailbreak')),
+							en && wm === 'online' ? badge('ok', _('Active')) : badge('ok', _('Main router · Recommended'))
+						]),
+						E('div', { 'class': 'ps5jb-mode-desc', 'style': 'margin-top:6px' },
+							_('Blocks Sony updates via DNS, DoT/DoH, and L3 IPs while keeping internet working for all other LAN devices and OpenClash.'))
+					]),
+					E('div', {}, [
+						E('button', {
+							'class': 'cbi-button cbi-button-apply',
+							'click': ui.createHandlerFn(this, function() { return applyPreset('online'); })
+						}, en && wm === 'online' ? _('Re-apply Online Protection') : _('Enable Online Protection & Jailbreak'))
+					])
+				]),
+				E('div', { 'class': 'ps5jb-mode-card' + (en && wm === 'lan_minimal' ? ' is-current-lan' : '') }, [
+					E('div', {}, [
+						E('div', { 'class': 'ps5jb-mode-head' }, [
+							E('span', { 'class': 'ps5jb-mode-title' }, _('Pure LAN Minimal Jailbreak')),
+							en && wm === 'lan_minimal' ? badge('info', _('Active')) : badge('info', _('Offline / Beginner · Simplest'))
+						]),
+						E('div', { 'class': 'ps5jb-mode-desc', 'style': 'margin-top:6px' },
+							_('Cuts PS5 WAN access directly and answers non-jailbreak DNS with instant NXDOMAIN — no L3 IP polling, faster Payload Manager launch, zero offline warnings.'))
+					]),
+					E('div', {}, [
+						E('button', {
+							'class': 'cbi-button cbi-button-action',
+							'click': ui.createHandlerFn(this, function() { return applyPreset('lan_minimal'); })
+						}, en && wm === 'lan_minimal' ? _('Re-apply Pure LAN Minimal') : _('Enable Pure LAN Minimal Mode'))
+					])
+				])
+			])
+		]);
+	},
+
 	updateStatus: function(forceRefresh) {
 		var self = this;
 		if (!forceRefresh && self._statusInFlight)
@@ -2434,6 +2573,8 @@ return view.extend({
 			if (h) dom.content(h, self.renderHero(st));
 			var ov = document.getElementById('ps5jb-overview-live');
 			if (ov) dom.content(ov, self.renderOverviewLive(st));
+			var pr = document.getElementById('ps5jb-preset-live');
+			if (pr) dom.content(pr, self.renderPresetCard(st));
 			var pl = document.getElementById('ps5jb-payload-live');
 			var activeEl = document.activeElement;
 			var editingPayload = !forceRefresh && pl && activeEl && pl.contains(activeEl) &&
@@ -2742,7 +2883,10 @@ return view.extend({
 			var settingsPane = E('div', {
 				'class': 'ps5jb-pane' + (self.activeTab === 'settings' ? ' is-active' : ''),
 				'data-pane': 'settings'
-			}, mapEl);
+			}, [
+				E('div', { 'id': 'ps5jb-preset-live' }, self.renderPresetCard(st)),
+				mapEl
+			]);
 
 			var statusPane = E('div', {
 				'class': 'ps5jb-pane' + (self.activeTab === 'status' ? ' is-active' : ''),

@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.4.0": (
+        "小白友好双场景模式与离线提速大升级（响应 Issue #1 实机反馈）：新增「联网防更新 + 越狱（主力路由）」与「纯局域网精简越狱（副路由/断外网）」两大一键场景（ps5block preset online|lan_minimal）；纯局域网模式 :5553 直接 local=/#/ 秒回非越狱域 NXDOMAIN 并免除 L3 外网拉取与告警，彻底解决断网环境下 Payload Manager 拉起卡顿 15–30 秒与 4 秒重复 refresh 日志；Relapse 改非阻塞触发 :9021 避免抢占用户指南窗口；证书签发新增第 3 级兜底（openssl → px5g → 复用本机 /etc/uhttpd.crt），免装 openssl-util。",
+        "Beginner-friendly dual-mode presets & offline speedup (Issue #1 feedback): adds one-click Online Protection + Jailbreak (main router) and Pure LAN Minimal Jailbreak (offline/secondary router) presets via ps5block preset online|lan_minimal; pure-LAN isolated :5553 returns instant NXDOMAIN (local=/#/) for non-jailbreak domains and skips external L3 polling/warnings, eliminating 15-30s offline Payload Manager startup stalls and 4s refresh log spam; Relapse uses fast non-blocking :9021 fetch to avoid User's Guide WebView contention; TLS cert generation adds 3rd-level local /etc/uhttpd.crt reuse fallback after openssl and px5g.",
+    ),
     "2.3.7": (
         "修复 ImmortalWrt / OpenWrt 25.12 实机兼容性问题（Issue #1）：自签证书新增 px5g 自动兜底（免强制安装 openssl-util）并暴露明确错误提示；fw4 持久化自动创建 /usr/share/nftables.d/ruleset-post 目录；L3 解析新增 WAN 上游与国内/国际双区预检探活 + 有界并发，告别国内无代理/离线路由 31 秒全超时；顺手优化联发科 Filogic 硬件流表按主机清理与脱敏诊断端口配额。",
         "Fixes ImmortalWrt / OpenWrt 25.12 compatibility issues (Issue #1): adds automatic px5g TLS cert fallback (works out-of-the-box without openssl-util) plus explicit cert-tool error reporting; auto-creates /usr/share/nftables.d/ruleset-post for fw4 persistence; replaces blind overseas-only L3 refresh with WAN/dual-region pre-flight probing and bounded concurrency; adds surgical per-console conntrack flush for flow_offloading and balanced :53/:5553/:5554 listener quotas in diag-report.",

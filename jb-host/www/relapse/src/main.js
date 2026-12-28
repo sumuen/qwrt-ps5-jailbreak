@@ -99,7 +99,7 @@ function firmware_gate() {
   return `${match[1]}.${match[2]}`;
 }
 
-async function probePayloadManager(timeoutMs = 900) {
+async function probePayloadManager(timeoutMs = 600) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (up) => {
@@ -133,7 +133,7 @@ async function router_handoff() {
       return;
     }
     if (params.get('forceautoload') !== '1') {
-      const alreadyUp = await probePayloadManager(900);
+      const alreadyUp = await probePayloadManager(600);
       if (alreadyUp) {
         log('Payload Manager (:8084) already running - skipping autoload to prevent duplicate launch (?forceautoload=1 to override)', 'info');
         return;
@@ -151,7 +151,7 @@ async function router_handoff() {
           clearTimeout(timer);
           resolve(v);
         };
-        const timer = setTimeout(() => finish(null), 1500);
+        const timer = setTimeout(() => finish(null), 900);
         try {
           fetch('/payloads/list?_=' + Date.now(), { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
@@ -163,7 +163,7 @@ async function router_handoff() {
       });
       if (routerCfg && routerCfg.mode === 'router_dir') {
         const list = Array.isArray(routerCfg.payloads) ? routerCfg.payloads : [];
-        const navDelay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 2000;
+        const navDelay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 800;
         const injectTarget = list.length > 0 ? (routerCfg.inject_url || '/inject.html#auto') : '/inject.html';
         log(`Router Autoload mode active (${list.length} payload(s)); opening ${injectTarget} in ${(navDelay / 1000).toFixed(1)}s`, 'info');
         setTimeout(() => {
@@ -175,7 +175,7 @@ async function router_handoff() {
       }
     }
 
-    const delay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 2500;
+    const delay = delayMatch ? Math.max(0, Math.min(60000, Number(delayMatch[1]))) : 600;
     const defaultUrl = new URL('/relapse/payloads/pldmgr.elf', window.location.origin).href;
     const payloadUrl = params.get('autoload') || defaultUrl;
     const dest = 'http://127.0.0.1:9021/?uri=' + encodeURIComponent(payloadUrl);
@@ -183,10 +183,31 @@ async function router_handoff() {
     try {
       fetch('/pldmgr/ensure-zh?wait=1&_=' + Date.now(), { cache: 'no-store' }).catch(() => {});
     } catch (e) {}
-    setTimeout(() => {
+    setTimeout(async () => {
+      // Trigger elfldr via non-blocking fetch so User's Guide WebView does not collide with
+      // Payload Manager's own sceSystemServiceLaunchWebBrowser(:8084) on PS5 12.40+.
+      let dispatched = false;
       try {
-        window.location.href = dest;
+        fetch(dest, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+        dispatched = true;
+        log('requested Payload Manager via elfldr (:9021); waiting for :8084...', 'info');
       } catch (e) {}
+      if (!dispatched) {
+        try { window.location.href = dest; } catch (e) {}
+        return;
+      }
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 700));
+        if (await probePayloadManager(500)) {
+          log('Payload Manager (:8084) is ready! Press PS to return Home, or manage from phone/PC at http://<PS5-IP>:8084', 'info');
+          return;
+        }
+        if (i === 7) {
+          log('still waiting on :8084 — retrying via direct loader navigation...', 'info');
+          try { window.location.href = dest; } catch (e) {}
+          return;
+        }
+      }
     }, delay);
   } catch (e) {
     log(`autoload handoff error: ${(e && e.message) || e}`, 'warn');
