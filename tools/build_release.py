@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.6": (
+        "上游追更：ElNino 媒体栏离线 App 安装器升至 elnino-v1.0.7（autoload.elf 未变），并顺手修正发布说明与清单注释。",
+        "Upstream refresh: ElNino Media-tab offline app installer bumped to elnino-v1.0.7 (autoload.elf unchanged), plus release-note wording and manifest comment cleanups.",
+    ),
     "2.3.5": (
         "越狱引擎升级：13.60 由停更的 ntfargo/Relapse-Exploit 换为 ufm42/wobkot（wobkot 用户态 + ufm42/kexp v1.1 + elfldr v0.28+），修复在 checking aio groups 卡死；新增上游停更门禁、首页推荐主卡居中防误触与 LuCI 五分页中文界面。",
         "Jailbreak engine upgrade: 13.60 switches from unmaintained ntfargo/Relapse-Exploit to ufm42/wobkot (wobkot userland + ufm42/kexp v1.1 + elfldr v0.28+), fixing the hang at checking aio groups; adds upstream staleness gate, centered landing primary card anti-misclick guard, and 5-tab Chinese LuCI UI.",

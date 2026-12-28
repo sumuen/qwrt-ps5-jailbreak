@@ -14,8 +14,8 @@
   "scope": "Synced with BreadJS/elnino main commit c8f63be (merged PR #54 stability fixes + PR #16 batched beacon telemetry), with the supplied local unified autoloader and Router Autoload handoff.",
   "autoloader": {
     "repository": "https://github.com/eymenhuda/elnino-autoloader",
-    "release": "elnino-v1.0.6",
-    "source_archive": "elnino-autoloader-elnino-v1.0.6",
+    "release": "elnino-v1.0.7",
+    "source_archive": "elnino-autoloader-elnino-v1.0.7",
     "sha256": "33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529"
   },
   "local_changes": {

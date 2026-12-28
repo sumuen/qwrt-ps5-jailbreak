@@ -9,7 +9,7 @@
       "track": "release",
       "pinned_tag": "v0.28",
       "pinned_commit": "569a642092ede64a5fc15f5f859d810bc20fe6e3",
-      "notes": "Both relapse/payloads/elfldr-ps5-1360.elf and elnino/elfldr.elf ship the Dec 21 2026 v0.28+ System V build (supports HTTP GET /?uri=http://..., CORS, pipe, enable_debug_mode, and FW 01.00-14.xx).",
+      "notes": "Both relapse/src/ps5/elfldr.elf and elnino/elfldr.elf ship the Dec 21 2026 v0.28+ System V build (supports HTTP GET /?uri=http://..., CORS, pipe, enable_debug_mode, and FW 01.00-14.xx).",
       "bundled_files": [
         {
           "path": "jb-host/www/relapse/src/ps5/elfldr.elf",
@@ -128,8 +128,8 @@
       "label": "ElNino Autoloader",
       "repo": "eymenhuda/elnino-autoloader",
       "track": "release",
-      "pinned_tag": "elnino-v1.0.6",
-      "notes": "Ships both autoload.elf (byte-identical between v1.0.5 and v1.0.6) and the official Media-tab offline app installer eymenhuda-elninoautoloader.elf (ELNA00001).",
+      "pinned_tag": "elnino-v1.0.7",
+      "notes": "v1.0.7 ships only the updated Media-tab offline app installer eymenhuda-elninoautoloader.elf (ELNA00001); payloads/autoload.elf is unchanged (byte-identical since v1.0.5, embedded unified autoloader).",
       "bundled_files": [
         {
           "path": "jb-host/www/elnino/payloads/autoload.elf",
@@ -137,7 +137,7 @@
         },
         {
           "path": "jb-host/www/extras/eymenhuda-elninoautoloader.elf",
-          "sha256": "6769b9d98fea6404e05abab11ba4c0409256c0bb49d50ebb9fdc66578edeead7"
+          "sha256": "43b17b3bb177713469310ce7c7891b03273a78bf4c33eb5971d2440b1b028e81"
         }
       ]
     },
