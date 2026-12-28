@@ -924,6 +924,17 @@ NEW_ZH = {
         "路由器载荷目录（%s）为空。请在「载荷工具」上传 .elf/.bin 文件，或直接拷入该目录。",
     "Show OpenClash / SSR Plus+ integration details in Status & Diagnostics. Firewall priority compatibility works automatically even when hidden.":
         "开启后在「运行状态」中展示 OpenClash / SSR Plus+ 协同详情；不开启时防火墙优先级兼容依然自动生效。",
+
+    # v2.3.7 px5g cert fallback, smart dual-region resolver & clearer diagnostics
+    "LAN IPv6 is enabled, but the L3 IPv6 update IP set (@upd6) is empty (IPv6 DNS guard :5554 still runs). Refresh the list in Status & Diagnostics, or check router WAN/DNS if offline.":
+        "局域网已开启 IPv6，目前仅 L3 IPv6 更新 IP 集合（@upd6）为空（:5554 IPv6 DNS 拦截仍在运行）。联网路由请在「运行状态」刷新列表，纯离线路由可忽略。",
+    "Update server IP list is empty. Refresh the list in Status & Diagnostics (expected on offline routers; online routers can check WAN DNS or custom resolvers in Basic Settings).":
+        "更新服务器 IP 列表为空（离线路由属正常现象；联网路由请在「运行状态」点击「刷新更新服务器 IP」，或在「基本设置 → 高级设置」检查解析 DNS）。",
+    'No TLS certificate tool (openssl or px5g) found on this router. Install openssl-util or px5g-mbedtls, then click "Re-apply rules" in Status & Diagnostics.':
+        "路由器缺少 TLS 证书生成工具（openssl 与 px5g 均未安装），离线越狱 HTTPS 服务无法启动。请安装 openssl-util 或 px5g-mbedtls 后在「运行状态」点击「重新应用规则」。",
+    "Tool: %s": "签发工具：%s",
+    "Optional. Leave empty to auto-probe WAN DNS plus domestic/global fallbacks (223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8).":
+        "可选。留空将自动探测路由器 WAN 上游 DNS 及国内外公共 DNS（223.5.5.5、119.29.29.29、1.1.1.1、8.8.8.8）并跳过超时节点。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

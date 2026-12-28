@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.7": (
+        "修复 ImmortalWrt / OpenWrt 25.12 实机兼容性问题（Issue #1）：自签证书新增 px5g 自动兜底（免强制安装 openssl-util）并暴露明确错误提示；fw4 持久化自动创建 /usr/share/nftables.d/ruleset-post 目录；L3 解析新增 WAN 上游与国内/国际双区预检探活 + 有界并发，告别国内无代理/离线路由 31 秒全超时；顺手优化联发科 Filogic 硬件流表按主机清理与脱敏诊断端口配额。",
+        "Fixes ImmortalWrt / OpenWrt 25.12 compatibility issues (Issue #1): adds automatic px5g TLS cert fallback (works out-of-the-box without openssl-util) plus explicit cert-tool error reporting; auto-creates /usr/share/nftables.d/ruleset-post for fw4 persistence; replaces blind overseas-only L3 refresh with WAN/dual-region pre-flight probing and bounded concurrency; adds surgical per-console conntrack flush for flow_offloading and balanced :53/:5553/:5554 listener quotas in diag-report.",
+    ),
     "2.3.6": (
         "上游追更：ElNino 媒体栏离线 App 安装器升至 elnino-v1.0.7（autoload.elf 未变），并顺手修正发布说明与清单注释。",
         "Upstream refresh: ElNino Media-tab offline app installer bumped to elnino-v1.0.7 (autoload.elf unchanged), plus release-note wording and manifest comment cleanups.",
@@ -86,7 +90,7 @@ def build_package_tiers(base_name: str, full_ver: str) -> tuple[PackageTier, Pac
         bundle_jb_host=True,
         ipk_conflicts=core_name,
         ipk_provides="",
-        apk_depends=f"luci-base firewall4 !{core_name}",
+        apk_depends=f"luci-base firewall4 uhttpd !{core_name}",
         apk_provides="",
     )
     core = PackageTier(
@@ -98,7 +102,7 @@ def build_package_tiers(base_name: str, full_ver: str) -> tuple[PackageTier, Pac
         bundle_jb_host=False,
         ipk_conflicts=base_name,
         ipk_provides=base_name,
-        apk_depends=f"luci-base firewall4 !{base_name}",
+        apk_depends=f"luci-base firewall4 uhttpd !{base_name}",
         apk_provides=f"{base_name}={full_ver}",
     )
     return standard, core
@@ -207,7 +211,7 @@ def build_ipk(
     lines = [
         f"Package: {tier.pkg_name}",
         f"Version: {full_ver}",
-        "Depends: libc, luci-base, firewall4",
+        "Depends: libc, luci-base, firewall4, uhttpd",
     ]
     if tier.ipk_conflicts:
         lines.append(f"Conflicts: {tier.ipk_conflicts}")

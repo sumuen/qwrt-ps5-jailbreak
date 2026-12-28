@@ -4,6 +4,9 @@
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
 mkdir -p /etc/ps5block /etc/ps5block/payloads
+if [ -d /usr/share/nftables.d ] || command -v fw4 >/dev/null 2>&1; then
+	mkdir -p /usr/share/nftables.d/ruleset-post 2>/dev/null || true
+fi
 [ -f /etc/config/ps5block ] || cp /usr/share/ps5block/ps5block.default /etc/config/ps5block
 
 /etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1

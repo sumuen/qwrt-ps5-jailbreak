@@ -362,7 +362,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.3.6")
+        self.assertEqual(ver_proc.stdout.strip(), "2.3.7")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -765,6 +765,8 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         std_ctrl, std_files = read_ipk(std_ipk)
         core_ctrl, core_files = read_ipk(core_ipk)
 
+        self.assertIn("Depends: libc, luci-base, firewall4, uhttpd", std_ctrl)
+        self.assertNotIn("openssl-util", std_ctrl)
         self.assertIn("Conflicts: luci-app-ps5block-core", std_ctrl)
         self.assertIn("Conflicts: luci-app-ps5block", core_ctrl)
         self.assertIn("Provides: luci-app-ps5block", core_ctrl)
@@ -3694,6 +3696,316 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         self.assertIn("callStatus(true, false)", main_js)
         self.assertIn("v6.overall === 'checking'", main_js)
         self.assertIn("oc.dns_coop === 'checking'", main_js)
+
+    def test_v237_px5g_cert_fallback_and_missing_cert_tool_error(self) -> None:
+        cert_dir = self.base / "etc-ps5block"
+        jb_root = self.base / "jb-www"
+        jb_root.mkdir()
+        (jb_root / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+        cgi_dir = self.base / "jb-cgi"
+        cgi_dir.mkdir()
+        for name in ("jb-http", "jb-https"):
+            f = cgi_dir / name
+            f.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            f.chmod(f.stat().st_mode | stat.S_IXUSR)
+
+        # Build isolated PATH WITHOUT host openssl so px5g fallback and missing-tool paths are truly exercised
+        iso_bin = self.base / "iso-cert-bin"
+        iso_bin.mkdir()
+        for tool in ("awk", "sed", "grep", "tr", "head", "tail", "cat", "rm", "mv", "mkdir", "chmod", "ln", "date", "sha256sum", "sort", "wc", "cut", "basename", "dirname", "sleep", "python3", "base64", "uname", "df"):
+            found = shutil.which(tool)
+            if found:
+                (iso_bin / tool).symlink_to(found)
+        for m in self.mock_bin.iterdir():
+            dst = iso_bin / m.name
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            dst.symlink_to(m)
+
+        lan_ip_file = self.base / "lan.ip"
+        lan_ip_file.write_text("192.168.2.1", encoding="utf-8")
+        ubus_bin = iso_bin / "ubus"
+        ubus_bin.write_text(
+            "#!/bin/sh\n"
+            f'ip="$(cat "{lan_ip_file}")"\n'
+            'if [ "$1" = "call" ] && [ "$2" = "network.interface.lan" ]; then\n'
+            '  printf \'{"l3_device":"br-lan","ipv4-address":[{"address":"%s","mask":24}]}\\n\' "$ip"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        ubus_bin.chmod(ubus_bin.stat().st_mode | stat.S_IXUSR)
+
+        uhttpd_bin = iso_bin / "uhttpd"
+        uhttpd_bin.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        uhttpd_bin.chmod(uhttpd_bin.stat().st_mode | stat.S_IXUSR)
+
+        px5g_log = self.base / "px5g.log"
+        px5g_mode_file = self.base / "px5g.mode"
+        px5g_mode_file.write_text("mbedtls_san", encoding="utf-8")
+        px5g_bin = iso_bin / "px5g"
+        px5g_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            f"open('{px5g_log}', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"mode = open('{px5g_mode_file}').read().strip()\n"
+            "args = sys.argv[1:]\n"
+            "if args[0] != 'selfsigned': sys.exit(2)\n"
+            "if mode == 'legacy_no_addext' and '-addext' in args: sys.exit(1)\n"
+            "for i, a in enumerate(args):\n"
+            "    if a == '-addext' and i + 1 < len(args) and args[i + 1].startswith('subjectAltName=') and ',' in args[i + 1]:\n"
+            "        sys.stderr.write('error: give one subjectAltName entry per -addext\\n')\n"
+            "        sys.exit(1)\n"
+            "keyout = args[args.index('-keyout') + 1]\n"
+            "certout = args[args.index('-out') + 1]\n"
+            "open(keyout, 'w').write('-----BEGIN PRIVATE KEY-----\\nMOCK\\n-----END PRIVATE KEY-----\\n')\n"
+            "open(certout, 'w').write('-----BEGIN CERTIFICATE-----\\nMOCK\\n-----END CERTIFICATE-----\\n')\n",
+            encoding="utf-8",
+        )
+        px5g_bin.chmod(px5g_bin.stat().st_mode | stat.S_IXUSR)
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "0",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.jb_host_root": str(jb_root),
+        })
+        base_extra = {
+            "PS5BLOCK_JB_CERT_DIR": str(cert_dir),
+            "PS5BLOCK_JB_CGI_DIR": str(cgi_dir),
+            "PS5BLOCK_UHTTPD_BIN": str(uhttpd_bin),
+            "PS5BLOCK_PX5G_BIN": str(px5g_bin),
+        }
+
+        # 1. Modern px5g-mbedtls fallback (without openssl): uses per-entry -addext SANs and records meta
+        r_san = self.run_ps5block("jb-regen-cert", extra_env=base_extra, path_override=str(iso_bin))
+        self.assertEqual(r_san.returncode, 0, r_san.stderr)
+        self.assertTrue((cert_dir / "jb-host.crt").is_file())
+        self.assertTrue((cert_dir / "jb-host.key").is_file())
+        meta1 = (cert_dir / "jb-host.meta").read_text(encoding="utf-8")
+        self.assertIn("lan_ip=192.168.2.1", meta1)
+        self.assertIn("tool=px5g", meta1)
+        px_calls1 = px5g_log.read_text(encoding="utf-8")
+        self.assertIn("-addext subjectAltName=DNS:manuals.playstation.net", px_calls1)
+        self.assertIn("-addext subjectAltName=IP:192.168.2.1", px_calls1)
+
+        # 2. Legacy px5g without -addext (e.g. px5g-wolfssl / OpenWrt 22.03): falls back to CN=manuals.playstation.net
+        px5g_log.unlink()
+        px5g_mode_file.write_text("legacy_no_addext", encoding="utf-8")
+        lan_ip_file.write_text("192.168.5.1", encoding="utf-8")
+        r_leg = self.run_ps5block("jb-regen-cert", extra_env=base_extra, path_override=str(iso_bin))
+        self.assertEqual(r_leg.returncode, 0, r_leg.stderr)
+        px_calls2 = px5g_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(px_calls2), 2, f"Expected SAN attempt then CN-only fallback: {px_calls2}")
+        self.assertIn("-subj /CN=manuals.playstation.net/O=QWRT ps5block", px_calls2[1])
+        self.assertIn("lan_ip=192.168.5.1", (cert_dir / "jb-host.meta").read_text(encoding="utf-8"))
+
+        # 3. Neither openssl nor px5g present: explicit jb-host.error + jb_host_missing_cert_tool warning + diag-report visibility
+        (cert_dir / "jb-host.crt").unlink()
+        (cert_dir / "jb-host.key").unlink()
+        px5g_bin.unlink()
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.jb_host_root": str(jb_root),
+            "ps5block.main.l3_block": "0",
+        })
+        no_tool_extra = {**base_extra, "PS5BLOCK_PX5G_BIN": str(self.base / "no-px5g")}
+        r_fail = self.run_ps5block("jb-regen-cert", extra_env=no_tool_extra, path_override=str(iso_bin))
+        self.assertNotEqual(r_fail.returncode, 0)
+        jb_err = (self.state_dir / "jb-host.error").read_text(encoding="utf-8")
+        self.assertIn("neither openssl nor px5g found", jb_err)
+
+        st_proc = self.run_ps5block("status-json", "--fast", extra_env=no_tool_extra, path_override=str(iso_bin))
+        self.assertEqual(st_proc.returncode, 0, st_proc.stderr)
+        st_obj = json.loads(st_proc.stdout)
+        self.assertEqual(st_obj["jb_host"]["cert_tool"], "none")
+        self.assertIn("neither openssl nor px5g found", st_obj["jb_host"]["error"])
+        self.assertIn("jb_host_missing_cert_tool", st_obj["warnings"])
+        self.assertNotIn("jb_host_not_running", st_obj["warnings"])
+
+        diag_proc = self.run_ps5block("diag-report", extra_env=no_tool_extra, path_override=str(iso_bin))
+        self.assertEqual(diag_proc.returncode, 0, diag_proc.stderr)
+        self.assertIn("openssl=missing | px5g=missing", diag_proc.stdout)
+        self.assertIn("cert_tool=none", diag_proc.stdout)
+        self.assertIn("Last Error: jb_host: neither openssl nor px5g found", diag_proc.stdout)
+
+    def test_v237_fw4_persist_autocreate_dual_region_refresh_and_diag_quotas(self) -> None:
+        # 1. persist_ruleset auto-creates missing /usr/share/nftables.d/ruleset-post when parent dir exists (stock fw4)
+        nft_parent = self.base / "nftables.d"
+        nft_parent.mkdir()
+        persist_file = nft_parent / "ruleset-post" / "98-ps5block.nft"
+        self.assertFalse(persist_file.parent.exists())
+
+        self.write_mock_bin("nft", "#!/bin/sh\nexit 0\n")
+        self.write_mock_bin(
+            "ubus",
+            '#!/bin/sh\nprintf \'{"l3_device":"br-lan","ipv4-address":[{"address":"192.168.2.1","mask":24}]}\\n\'\n',
+        )
+        self.write_mock_bin(
+            "dnsmasq",
+            "#!/bin/sh\n"
+            'for a in "$@"; do\n'
+            '  if [ "$prev" = "-C" ]; then conf="$a"; fi\n'
+            '  prev="$a"\n'
+            "done\n"
+            'pidf="$(awk -F= \'$1=="pid-file"{print $2}\' "$conf")"\n'
+            'echo "$$" > "$pidf"\n'
+            "exit 0\n",
+        )
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "0",
+            "ps5block.main.force_dns": "0",
+            "ps5block.main.jb_host_enabled": "0",
+            "ps5block.main.l3_block": "0",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.2.173",
+            "ps5block.@console[0].enabled": "1",
+        })
+        r_apply = self.run_ps5block("apply", extra_env={"PS5BLOCK_FW4_PERSIST": str(persist_file)})
+        self.assertEqual(r_apply.returncode, 0, r_apply.stderr)
+        self.assertTrue(persist_file.is_file(), "persist_ruleset must auto-create missing ruleset-post directory")
+        self.assertIn("table inet ps5block", persist_file.read_text(encoding="utf-8"))
+
+        # 2. cfg_resolvers orders: user UCI > WAN resolv.conf.auto (excluding loopback) > domestic & global defaults
+        resolv_auto = self.base / "resolv.conf.auto"
+        resolv_auto.write_text(
+            "# Interface wan\n"
+            "nameserver 127.0.0.1\n"
+            "nameserver ::1\n"
+            "nameserver 192.168.1.1\n"
+            "nameserver 211.136.112.50\n",
+            encoding="utf-8",
+        )
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.blocklist": "updates",
+            "ps5block.main.resolver": "1.1.1.1 8.8.8.8",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.2.173",
+            "ps5block.@console[0].enabled": "1",
+            "firewall.@defaults[0].flow_offloading": "1",
+        })
+        res_list = self.run_ps5block("resolvers", extra_env={"PS5BLOCK_RESOLV_AUTO": str(resolv_auto)})
+        self.assertEqual(res_list.returncode, 0, res_list.stderr)
+        self.assertEqual(
+            res_list.stdout.strip().split(),
+            ["1.1.1.1", "8.8.8.8", "192.168.1.1", "211.136.112.50", "223.5.5.5", "119.29.29.29", "9.9.9.9"],
+        )
+
+        # 3. Pre-flight skips blocked overseas resolvers & 198.18 Fake-IPs, resolves cleanly via healthy WAN/domestic DNS
+        ns_log = self.base / "ns-refresh.log"
+        ns_mode = self.base / "ns-refresh.mode"
+        ns_mode.write_text("china_direct", encoding="utf-8")
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then printf "Usage: nslookup [-type=QUERY_TYPE] HOST [DNS_SERVER]\\n"; exit 0; fi\n'
+            f'mode="$(cat "{ns_mode}")"\n'
+            'qtype="a"; host=""; srv=""\n'
+            'for a in "$@"; do\n'
+            '  case "$a" in\n'
+            '    -type=*) qtype="${a#-type=}" ;;\n'
+            '    *) if [ -z "$host" ]; then host="$a"; else srv="$a"; fi ;;\n'
+            '  esac\n'
+            'done\n'
+            f'printf "%s|%s|%s\\n" "$srv" "$qtype" "$host" >> "{ns_log}"\n'
+            'if [ "$mode" = "offline" ]; then exit 1; fi\n'
+            'case "$srv" in\n'
+            '  1.1.1.1|8.8.8.8|9.9.9.9) exit 1 ;;\n'
+            '  192.168.1.1)\n'
+            '    if [ "$qtype" = "a" ]; then\n'
+            '      printf "Server:\\t192.168.1.1\\nAddress:\\t192.168.1.1:53\\n\\nName:\\t%s\\nAddress: 198.18.0.5\\n" "$host"\n'
+            '    fi\n'
+            '    exit 0 ;;\n'
+            '  211.136.112.50|223.5.5.5|119.29.29.29)\n'
+            '    if [ "$qtype" = "a" ]; then\n'
+            '      printf "Server:\\t%s\\nAddress:\\t%s:53\\n\\nName:\\t%s\\nAddress: 23.50.10.20\\n" "$srv" "$srv" "$host"\n'
+            '    else\n'
+            '      printf "Server:\\t%s\\nAddress:\\t%s:53\\n\\nName:\\t%s\\nAddress: 2600:1408::1\\n" "$srv" "$srv" "$host"\n'
+            '    fi\n'
+            '    exit 0 ;;\n'
+            'esac\n'
+            "exit 1\n",
+        )
+        conntrack_log = self.base / "conntrack.log"
+        self.write_mock_bin(
+            "conntrack",
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{conntrack_log}"\n'
+            "exit 0\n",
+        )
+
+        r_ref = self.run_ps5block(
+            "refresh",
+            extra_env={
+                "PS5BLOCK_RESOLV_AUTO": str(resolv_auto),
+                "PS5BLOCK_FW4_PERSIST": str(persist_file),
+                "PS5BLOCK_RESOLVE_JOBS": "8",
+            },
+        )
+        self.assertEqual(r_ref.returncode, 0, r_ref.stderr)
+        self.assertEqual((self.state_dir / "upd4").read_text(encoding="utf-8").strip(), "23.50.10.20")
+        self.assertEqual((self.state_dir / "upd6").read_text(encoding="utf-8").strip(), "2600:1408::1")
+        ref_st = (self.state_dir / "refresh.state").read_text(encoding="utf-8").strip()
+        self.assertTrue(ref_st.startswith("ok|"), ref_st)
+        self.assertIn("211.136.112.50,223.5.5.5,119.29.29.29", ref_st)
+        self.assertNotIn("192.168.1.1", ref_st)
+        self.assertNotIn("1.1.1.1", ref_st)
+
+        # Verify dead/Fake-IP resolvers were ONLY queried during 1-host preflight, NEVER for all update hosts
+        ns_lines = ns_log.read_text(encoding="utf-8").splitlines()
+        for dead in ("1.1.1.1", "8.8.8.8", "9.9.9.9", "192.168.1.1"):
+            hits = [ln for ln in ns_lines if ln.startswith(dead + "|")]
+            self.assertEqual(len(hits), 2, f"Dead/Fake-IP resolver {dead} should only see preflight a+aaaa: {hits}")
+
+        # Verify surgical per-console conntrack delete ran under flow_offloading=1 (never global -F)
+        ct_lines = conntrack_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("-D -s 192.168.2.173", ct_lines)
+        self.assertIn("-D -d 192.168.2.173", ct_lines)
+        self.assertFalse(any("-F" in ln for ln in ct_lines))
+
+        # 4. Offline router: preflight fails fast with zero 72-host storm and preserves previous upd4/upd6
+        ns_log.unlink()
+        ns_mode.write_text("offline", encoding="utf-8")
+        r_off = self.run_ps5block(
+            "refresh",
+            extra_env={"PS5BLOCK_RESOLV_AUTO": str(resolv_auto), "PS5BLOCK_FW4_PERSIST": str(persist_file)},
+        )
+        self.assertEqual(r_off.returncode, 0, r_off.stderr)
+        off_lines = ns_log.read_text(encoding="utf-8").splitlines()
+        # Only 7 candidates × 2 (a+aaaa) = 14 preflight probes, zero full-host fan-out
+        self.assertEqual(len(off_lines), 14, f"Offline refresh should abort after preflight: {len(off_lines)} queries")
+        self.assertTrue((self.state_dir / "refresh.state").read_text(encoding="utf-8").startswith("unreachable|"))
+        self.assertEqual((self.state_dir / "upd4").read_text(encoding="utf-8").strip(), "23.50.10.20")
+
+        # 5. diag_listener_lines reserves balanced quota so 16 dual-stack :5553/:5554 lines NEVER crowd out :53
+        self.write_mock_bin(
+            "ss",
+            "#!/bin/sh\n"
+            'for p in tcp udp; do\n'
+            '  for port in 5553 5554; do\n'
+            '    printf "%s LISTEN 0 32 192.168.2.1:%s 0.0.0.0:* users:((\\"dnsmasq\\",pid=200,fd=4))\\n" "$p" "$port"\n'
+            '    printf "%s LISTEN 0 32 [fd9c:941a:424d::1]:%s [::]:* users:((\\"dnsmasq\\",pid=200,fd=5))\\n" "$p" "$port"\n'
+            '    printf "%s LISTEN 0 32 [fd9c:941a:424d:0:eee7:c2ff:fe97:2364]:%s [::]:* users:((\\"dnsmasq\\",pid=200,fd=6))\\n" "$p" "$port"\n'
+            '    printf "%s LISTEN 0 32 [fe80::eee7:c2ff:fe97:2364]:%s [::]:* users:((\\"dnsmasq\\",pid=200,fd=7))\\n" "$p" "$port"\n'
+            '  done\n'
+            'done\n'
+            'printf "tcp LISTEN 0 32 127.0.0.1:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=8))\\n"\n'
+            'printf "udp UNCONN 0 0 127.0.0.1:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=9))\\n"\n',
+        )
+        r_diag = self.run_ps5block("diag-report", extra_env={"PS5BLOCK_FW4_PERSIST": str(persist_file)})
+        self.assertEqual(r_diag.returncode, 0, r_diag.stderr)
+        self.assertIn("tcp 192.168.2.1:5553 (dnsmasq)", r_diag.stdout)
+        self.assertIn("udp 192.168.2.1:5554 (dnsmasq)", r_diag.stdout)
+        self.assertIn("tcp 127.0.0.1:53 (dnsmasq)", r_diag.stdout)
+        self.assertIn("udp 127.0.0.1:53 (dnsmasq)", r_diag.stdout)
+        self.assertIn("refresh=unreachable", r_diag.stdout)
 
 
 

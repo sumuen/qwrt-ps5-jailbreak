@@ -9,12 +9,12 @@
 - **Hook 优先级**：`prerouting -170`（拦截规则）与 `-160`（DNS/HTTP/HTTPS 透明重定向），严格早于 OpenClash（`mangle -150` / `dstnat -100`）、`fw4 dstnat`（`-100`）与 SSR Plus+（`0`），保证无论主机是否走代理，防更新与透明托管都优先生效。
 - **Layer 1（DNS 黑洞）**：对所有索尼系统/游戏更新域名返回 `NXDOMAIN`；开启 `force_dns` 后，受控 PS5 发往外部 53 端口的 DNS 均被重定向回路由器。
 - **Layer 2（DoT / DoH 阻断）**：直接丢弃受控 PS5 发往 853 端口与常见 DoH 服务器列表的流量。
-- **Layer 3（IPv4/IPv6 更新 CDN 阻断）**：定时解析索尼更新与下载 CDN 域名为 IP 集合（`@upd4` / `@upd6`），出向丢弃、入向发 `TCP RST` 立即切断存量下载，并自动写入 `/sys/kernel/debug/ecm/ecm_db/defunct_all` 刷新高通 QCA ECM 硬件加速连接表。
+- **Layer 3（IPv4/IPv6 更新 CDN 阻断）**：先并发预检路由器 WAN 上游 DNS（`resolv.conf.auto`）与国内外双区解析池（自动剔除超时与 Fake-IP 解析器），再以有界并发解析索尼更新与下载 CDN 域名为 IP 集合（`@upd4` / `@upd6`），出向丢弃、入向发 `TCP RST` 立即切断存量下载；自动刷新高通 QCA ECM 硬件加速表，并在开启 `flow_offloading` 且存在 `conntrack` 工具时按主机 IP 精准清理存量流表（不影响家庭其他设备）。
 - **无线中继适配（`mode=ip`）**：针对无线中继 / Mesh 改写下游设备二层源 MAC 的场景，默认推荐按 IPv4 地址精确匹配主机，同时支持一键「临时屏蔽中继下全部设备」作为极端兜底。
 
 ## 2. 路由器离线透明越狱托管（`jb-host`）
 
-开启 `jb_host_enabled=1` 后，路由器仅使用原生 `dnsmasq`、`uhttpd` 与 `openssl` 搭起零冲突透明通道：
+开启 `jb_host_enabled=1` 后，路由器仅使用原生 `dnsmasq`、`uhttpd` 与 `openssl`（无 `openssl` 时自动回退 OpenWrt/ImmortalWrt `luci-ssl` 自带的 `px5g`）搭起零冲突透明通道：
 
 1. **PS5 专属定向 DNS 转发器（`:5553`）**：
    - 仅针对受控主机集合（`@console_ips` / `@consoles`）把以下 5 个用户指南与连通性域名解析为路由器内网 IP，并从黑洞列表中精准豁免，**其余索尼更新域名继续死封，且家里非 PS5 设备零影响**：
@@ -25,7 +25,7 @@
      - `ena.net.playstation.net`
 2. **双高位端口 `uhttpd` + HTTPS → HTTP 302 降级**：
    - **HTTP（默认 `:18080`）**：直服静态目录（`elnino/`、`relapse/`、`hb.js`、`index.html`），并由 `/usr/libexec/ps5block/jb-http` 接管 `/netstart/icst`（返回 `Success`）、`/networktest/*`（返回 `OK`）以及任意 `/document/...` 用户指南路径回退；
-   - **HTTPS（默认 `:18443`）**：由 `openssl` 自动签发带 5 域名 + 路由器 LAN IP SAN 的 10 年自签证书（`/etc/ps5block/jb-host.{crt,key}`）；`/usr/libexec/ps5block/jb-https` 对任何请求返回 **`302 Found → http://<路由器IP>:18080/...`**，将 PS5 浏览器降级到明文 HTTP，确保后续 WebKit 与 `elfldr` 的 `sceHttp` 拉取载荷不因自签证书报错。
+   - **HTTPS（默认 `:18443`）**：由 `openssl`（或自动兜底 `px5g`）自动签发带 5 域名 + 路由器 LAN IP SAN 的 10 年自签证书（`/etc/ps5block/jb-host.{crt,key}`）；`/usr/libexec/ps5block/jb-https` 对任何请求返回 **`302 Found → http://<路由器IP>:18080/...`**，将 PS5 浏览器降级到明文 HTTP，确保后续 WebKit 与 `elfldr` 的 `sceHttp` 拉取载荷不因自签证书报错。
 3. **`nftables` 透明引流**：
    - 仅把受控 PS5 发往路由器 LAN IP 的 `tcp/80` 与 `tcp/443` 透明重定向到 `:18080` / `:18443`，完全不占用路由器 LuCI 正常 `80`/`443` 管理端口。
 

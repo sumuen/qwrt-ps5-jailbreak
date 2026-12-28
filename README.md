@@ -19,7 +19,7 @@
 | :--- | :--- | :--- | :--- |
 | `firewall4`（`fw4`）+ `nftables` | `fw4` / `nftables ≥ 1.0` | `firewall4 2023-09-01` / `nftables-json 1.0.8` | 三层防更新、透明引流与规则持久化 |
 | `uhttpd` + TLS 后端 | 支持 HTTPS 与 CGI | `uhttpd 2025-10-03` + `libustream-openssl` | 本地双端口离线托管与纯 Shell CGI 载荷直推 |
-| `openssl-util`（`libopenssl`） | `OpenSSL ≥ 1.1.1 / 3.0` | `openssl-util 3.0.22`（`libopenssl3`） | 自动签发 `:18443` 自签 SAN 证书 |
+| `openssl-util` 或 `px5g`（`px5g-mbedtls`） | 二选一即可 | `openssl-util 3.0.22` / `px5g-mbedtls` | 自动签发 `:18443` 自签 SAN 证书（原生兼容 OpenWrt / ImmortalWrt `luci-ssl` 自带 `px5g`） |
 | `dnsmasq` / `dnsmasq-full` | `dnsmasq ≥ 2.86` | `dnsmasq-full 2.93` | PS5 专用独立 DNS 转发与 5 个用户指南域名劫持 |
 | `luci-base` + `rpcd` | OpenWrt `22.03+` LuCI | `luci-base 26.274` / `rpcd 2024-09-17` / `uhttpd-mod-ubus` | LuCI 后台界面与 ubus 接口 |
 | `busybox` | OpenWrt 内置 | `BusyBox 1.33.2` | POSIX Shell、`awk`、`nc`、`sha256sum` |
@@ -72,7 +72,7 @@
 - 账号：root，密码：<路由器密码>
 
 请按以下步骤执行：
-1. 登录路由器确认防火墙为 firewall4 (fw4) / nftables（执行 command -v fw4 && nft --version），检查 uhttpd、dnsmasq、openssl 是否就绪，并检测包管理器（opkg 或 apk）以及 /overlay 剩余空间（df -m /overlay）。若为旧版 fw3/iptables 请立刻停止并告知我。
+1. 登录路由器确认防火墙为 firewall4 (fw4) / nftables（执行 command -v fw4 && nft --version），检查 uhttpd、dnsmasq、openssl/px5g 是否就绪，并检测包管理器（opkg 或 apk）以及 /overlay 剩余空间（df -m /overlay）。若为旧版 fw3/iptables 请立刻停止并告知我。
 2. 空间 >= 10 MB 时下载标准完整包（luci-app-ps5block_*_all.ipk 或 luci-app-ps5block-*.apk）；若为小闪存（< 10 MB）请先告知我并改用精简包 luci-app-ps5block-core。
 3. 同步下载 Release 里的 SHA256SUMS.txt 核验安装包哈希，校验通过后再安装并清理 LuCI 缓存。
 4. 启用防更新与离线越狱托管（ps5block enable && ps5block jb-host on），运行 ps5block detect 和 ps5block status 确认服务正常并查看是否已识别到局域网里的 PS5。
@@ -87,7 +87,7 @@
 - **还没装上或装包报错时（SSH 一行预检命令）**：如果连后台都打不开或安装直接报错，SSH 登录路由器执行下面一行命令（纯只读、不含任何隐私或外网请求），把输出贴出来即可一眼判断固件架构、`fw4`、依赖库与 `/overlay` 剩余空间：
 
 ```sh
-sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
+sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) px5g=$(command -v px5g || [ -x /usr/sbin/px5g ] && echo /usr/sbin/px5g || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
 ```
 
 ## 更多文档

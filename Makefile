@@ -10,7 +10,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ps5block
-PKG_VERSION:=2.3.6
+PKG_VERSION:=2.3.7
 PKG_RELEASE:=1
 
 PKG_LICENSE:=LicenseRef-MITNC-1.1
@@ -32,7 +32,7 @@ define Package/luci-app-ps5block
   TITLE:=PS5 Update Blocker & Offline Transparent Jailbreak Host (QWRT / OpenWrt)
   URL:=$(PKG_URL)
   PKGARCH:=all
-  DEPENDS:=+luci-base +firewall4 +uhttpd +openssl-util
+  DEPENDS:=+luci-base +firewall4 +uhttpd
 endef
 
 define Package/luci-app-ps5block/description
@@ -100,6 +100,9 @@ define Package/luci-app-ps5block/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 mkdir -p /etc/ps5block /etc/ps5block/payloads
+if [ -d /usr/share/nftables.d ] || command -v fw4 >/dev/null 2>&1; then
+	mkdir -p /usr/share/nftables.d/ruleset-post 2>/dev/null || true
+fi
 [ -f /etc/config/ps5block ] || cp /usr/share/ps5block/ps5block.default /etc/config/ps5block
 /etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
 /etc/init.d/ps5block enable >/dev/null 2>&1

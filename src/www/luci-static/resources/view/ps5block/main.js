@@ -454,13 +454,15 @@ function warningText(code) {
 	case 'ssr_console_proxied':
 		return _('Console %s is routed through SSR Plus+; PS5 rules still run ahead of SSR Plus+ (-170/-160 vs 0).').format(arg1);
 	case 'ip_mode_ipv6_lan':
-		return _('LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Status & Diagnostics.');
+		return _('LAN IPv6 is enabled, but the L3 IPv6 update IP set (@upd6) is empty (IPv6 DNS guard :5554 still runs). Refresh the list in Status & Diagnostics, or check router WAN/DNS if offline.');
 	case 'dns_missing':
 		return _('Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'l3_empty':
-		return _('Update server IP list is empty. Refresh the list in Status & Diagnostics.');
+		return _('Update server IP list is empty. Refresh the list in Status & Diagnostics (expected on offline routers; online routers can check WAN DNS or custom resolvers in Basic Settings).');
 	case 'jb_host_root_missing':
 		return _('Jailbreak static files directory %s is missing index.html. Check the path in Basic Settings.').format(arg1);
+	case 'jb_host_missing_cert_tool':
+		return _('No TLS certificate tool (openssl or px5g) found on this router. Install openssl-util or px5g-mbedtls, then click "Re-apply rules" in Status & Diagnostics.');
 	case 'jb_host_not_running':
 		return _('One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'jb_payload_dir_empty':
@@ -2196,8 +2198,10 @@ return view.extend({
 			statusRow(_('Self-signed TLS'), jb.cert_valid ? badge('ok', _('Valid')) : badge(jb.enabled ? 'warn' : 'off', _('Not generated')), [
 				E('div', {}, [
 					E('code', { 'class': 'ps5jb-code-wrap' }, jb.cert_file || '/etc/ps5block/jb-host.crt'),
+					jb.cert_tool ? (' · ' + _('Tool: %s').format(jb.cert_tool === 'none' ? _('Missing') : jb.cert_tool)) : '',
 					jb.cert_expiry ? (' · ' + _('Expires: %s').format(jb.cert_expiry)) : ''
 				]),
+				jb.error ? E('div', { 'class': 'alert-message error', 'style': 'margin:6px 0 0;padding:6px 10px' }, [ jb.error ]) : '',
 				E('div', { 'class': 'ps5jb-subline' },
 					_('HTTPS :%d redirects to %s over HTTP so PS5 WebKit and elfldr load payloads without TLS errors.').format(jbHttpsPort, jbPreviewUrl))
 			]),
@@ -2622,7 +2626,8 @@ return view.extend({
 		o = s.taboption('advanced', form.DynamicList, 'domain', _('Extra blocked domains'));
 		o.datatype = 'hostname';
 
-		o = s.taboption('advanced', form.DynamicList, 'resolver', _('Resolvers for update IP list'));
+		o = s.taboption('advanced', form.DynamicList, 'resolver', _('Resolvers for update IP list'),
+			_('Optional. Leave empty to auto-probe WAN DNS plus domestic/global fallbacks (223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8).'));
 		o.datatype = 'ipaddr';
 
 		o = s.taboption('advanced', form.Flag, 'show_proxy_diag', _('Show proxy compatibility panel (OpenClash / SSR+)'),

@@ -43,8 +43,9 @@ config ps5block 'main'
 	list domain 'ps5.update.playstation.net'
 	list domain 'sonyentertainmentnetwork.com'
 	list domain 'playstationnetwork.com'
-	list resolver '1.1.1.1'
-	list resolver '8.8.8.8'
+	# Optional custom resolvers for L3 update-server IP list; leave empty to auto-probe WAN DNS + domestic/global fallbacks
+	#list resolver '223.5.5.5'
+	#list resolver '1.1.1.1'
 
 	# Local transparent jailbreak host (ElNino 14.00-14.42 + Relapse <=13.60)
 	# Hijacks 5 User's Guide / connectivity domains ONLY for configured consoles

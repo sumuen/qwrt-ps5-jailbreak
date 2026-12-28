@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.6"
+VERSION="2.3.7"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
@@ -44,19 +44,24 @@ NSLOOKUP_PORT_STYLE=""
 
 # Local transparent jailbreak host (Phase 1: ElNino 14.00-14.42 + Relapse <=13.60)
 JB_DOMAINS="manuals.playstation.net support.playstation.com www.playstation.com relapse.home.arpa ena.net.playstation.net"
-JB_CERT_DIR="/etc/ps5block"
+JB_CERT_DIR="${PS5BLOCK_JB_CERT_DIR:-/etc/ps5block}"
 JB_CERT_FILE="$JB_CERT_DIR/jb-host.crt"
 JB_KEY_FILE="$JB_CERT_DIR/jb-host.key"
-JB_CGI_DIR="/usr/libexec/ps5block"
+JB_CERT_META_FILE="$JB_CERT_DIR/jb-host.meta"
+JB_CGI_DIR="${PS5BLOCK_JB_CGI_DIR:-/usr/libexec/ps5block}"
 JB_HTTP_STAGE="$STATE_DIR/jb-http-root"
 JB_HTTPS_STAGE="$STATE_DIR/jb-https-root"
 JB_HTTP_PID="$STATE_DIR/jb-http.pid"
 JB_HTTPS_PID="$STATE_DIR/jb-https.pid"
 JB_ENV_FILE="$STATE_DIR/jb-host.env"
 JB_SIG_FILE="$STATE_DIR/jb-host.sig"
+JB_ERROR_FILE="$STATE_DIR/jb-host.error"
 JB_DEFAULT_ROOT="${PS5BLOCK_JB_DEFAULT_ROOT:-/usr/share/ps5block/jb-host/www}"
 JB_DEFAULT_PAYLOAD_DIR="/etc/ps5block/payloads"
 JB_SERVED_DIR="$STATE_DIR/served"
+RESOLV_AUTO_FILES="${PS5BLOCK_RESOLV_AUTO:-/tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf.auto}"
+RESOLVE_MAX_JOBS="${PS5BLOCK_RESOLVE_JOBS:-12}"
+REFRESH_STATE_FILE="$STATE_DIR/refresh.state"
 
 # Diagnostics & self-update paths (whitelisted endpoints; never supplied by frontend)
 OPENWRT_RELEASE_FILE="${PS5BLOCK_OPENWRT_RELEASE:-/etc/openwrt_release}"
@@ -218,10 +223,20 @@ with_lock() {
 	"$@"
 }
 
-# Flush QCA NSS/ECM hardware offload connections so existing streams re-enter nftables
+# Flush offloaded flows so pre-existing streams re-enter nftables:
+# - QCA NSS/ECM hardware offload via defunct_all
+# - Netfilter flowtable / MediaTek Filogic PPE (flow_offloading=1) via surgical per-console conntrack delete
 flush_offload() {
+	local ip flushed=0
 	if [ -w "$ECM_DEFUNCT" ]; then
 		echo 1 > "$ECM_DEFUNCT" 2>/dev/null && log "QCA ECM offloaded flows flushed"
+	fi
+	if command -v conntrack >/dev/null 2>&1 && [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ]; then
+		for ip in $(active_ips); do
+			conntrack -D -s "$ip" >/dev/null 2>&1 && flushed=1
+			conntrack -D -d "$ip" >/dev/null 2>&1 && flushed=1
+		done
+		[ "$flushed" = "1" ] && log "flowtable/conntrack entries flushed for active consoles"
 	fi
 	return 0
 }
@@ -912,19 +927,55 @@ jb_uhttpd_stop() { # $1=pidfile $2=cmdline_marker
 	rm -f "$1"
 }
 
+jb_px5g_bin() {
+	if [ -n "${PS5BLOCK_PX5G_BIN:-}" ]; then
+		[ -x "$PS5BLOCK_PX5G_BIN" ] && echo "$PS5BLOCK_PX5G_BIN"
+		return 0
+	fi
+	if command -v px5g >/dev/null 2>&1; then
+		command -v px5g
+		return 0
+	fi
+	[ -x /usr/sbin/px5g ] && echo "/usr/sbin/px5g"
+	return 0
+}
+
+jb_cert_tool() {
+	if command -v openssl >/dev/null 2>&1; then
+		echo "openssl"
+	elif [ -n "$(jb_px5g_bin)" ]; then
+		echo "px5g"
+	else
+		echo "none"
+	fi
+}
+
+jb_cert_meta_lan_ip() {
+	[ -r "$JB_CERT_META_FILE" ] || return 0
+	awk -F= '$1 == "lan_ip" { print $2; exit }' "$JB_CERT_META_FILE" 2>/dev/null
+}
+
 jb_cert_expiry() {
 	[ -r "$JB_CERT_FILE" ] || return 0
+	command -v openssl >/dev/null 2>&1 || return 0
 	openssl x509 -in "$JB_CERT_FILE" -noout -enddate 2>/dev/null | sed 's/^notAfter=//'
 }
 
 jb_cert_valid() { # $1=lan_ip
-	local txt
+	local txt meta_ip
 	[ -s "$JB_CERT_FILE" ] && [ -s "$JB_KEY_FILE" ] || return 1
-	command -v openssl >/dev/null 2>&1 || return 0
-	txt="$(openssl x509 -in "$JB_CERT_FILE" -noout -text 2>/dev/null)" || return 1
-	echo "$txt" | grep -Fq "manuals.playstation.net" || return 1
-	echo "$txt" | grep -Fq "IP Address:$1" || return 1
-	openssl x509 -in "$JB_CERT_FILE" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+	if command -v openssl >/dev/null 2>&1; then
+		txt="$(openssl x509 -in "$JB_CERT_FILE" -noout -text 2>/dev/null)" || return 1
+		echo "$txt" | grep -Fq "manuals.playstation.net" || return 1
+		echo "$txt" | grep -Fq "IP Address:$1" || return 1
+		openssl x509 -in "$JB_CERT_FILE" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+		return 0
+	fi
+	# Without openssl CLI (px5g-only OpenWrt/ImmortalWrt), verify LAN IP via sidecar meta when present
+	meta_ip="$(jb_cert_meta_lan_ip)"
+	if [ -n "$meta_ip" ] && [ "$meta_ip" != "$1" ]; then
+		return 1
+	fi
 	return 0
 }
 
@@ -932,7 +983,7 @@ jb_cert_valid() { # $1=lan_ip
 # prints: <0|1>|<expiry>
 jb_cert_status_cached() { # $1=lan_ip
 	local lan_ip="$1" sha="" now c_ts c_sha c_ip c_ok c_exp ok=0 exp=""
-	if [ ! -s "$JB_CERT_FILE" ]; then
+	if [ ! -s "$JB_CERT_FILE" ] || [ ! -s "$JB_KEY_FILE" ]; then
 		printf '0|\n'
 		return 0
 	fi
@@ -959,12 +1010,30 @@ jb_cert_status_cached() { # $1=lan_ip
 	printf '%s|%s\n' "$ok" "$exp"
 }
 
+jb_cert_commit() { # $1=lan_ip $2=tool $3=detail
+	chmod 600 "$JB_KEY_FILE.tmp"
+	chmod 644 "$JB_CERT_FILE.tmp"
+	mv "$JB_KEY_FILE.tmp" "$JB_KEY_FILE"
+	mv "$JB_CERT_FILE.tmp" "$JB_CERT_FILE"
+	printf 'lan_ip=%s\ntool=%s\ncreated=%s\n' "$1" "$2" "$(date +%s)" > "$JB_CERT_META_FILE.tmp" 2>/dev/null \
+		&& mv -f "$JB_CERT_META_FILE.tmp" "$JB_CERT_META_FILE" 2>/dev/null || rm -f "$JB_CERT_META_FILE.tmp"
+	rm -f "$JB_CERT_CACHE_FILE" "$JB_ERROR_FILE"
+	log "jb-host TLS cert generated via $2 ($3)"
+}
+
+jb_set_error() {
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	printf '%s\n' "$1" > "$JB_ERROR_FILE" 2>/dev/null || true
+}
+
+# Follows OpenWrt uhttpd.init philosophy: prefer openssl when present, transparently fall back to
+# px5g (bundled with luci-ssl on stock OpenWrt / ImmortalWrt 24.10–25.12 without openssl-util).
 jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
-	local force="${1:-0}" lan_ip="${2:-$(lan_primary_ip)}" san d
+	local force="${1:-0}" lan_ip="${2:-$(lan_primary_ip)}" san d px5g_bin=""
 	if [ "$force" != "1" ] && jb_cert_valid "$lan_ip"; then
+		rm -f "$JB_ERROR_FILE"
 		return 0
 	fi
-	command -v openssl >/dev/null 2>&1 || { log "ERROR: openssl not found for jb-host cert"; return 1; }
 	mkdir -p "$JB_CERT_DIR"
 	chmod 700 "$JB_CERT_DIR"
 	san=""
@@ -972,23 +1041,60 @@ jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
 		san="${san:+$san,}DNS:$d"
 	done
 	san="${san},IP:$lan_ip"
-	if openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
-		-keyout "$JB_KEY_FILE.tmp" -out "$JB_CERT_FILE.tmp" \
-		-subj "/CN=ps5block-jb.home.arpa/O=QWRT ps5block" \
-		-addext "subjectAltName=$san" \
-		-addext "basicConstraints=CA:FALSE" \
-		-addext "keyUsage=digitalSignature,keyEncipherment" \
-		-addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1; then
-		chmod 600 "$JB_KEY_FILE.tmp"
-		chmod 644 "$JB_CERT_FILE.tmp"
-		mv "$JB_KEY_FILE.tmp" "$JB_KEY_FILE"
-		mv "$JB_CERT_FILE.tmp" "$JB_CERT_FILE"
-		rm -f "$JB_CERT_CACHE_FILE"
-		log "jb-host TLS cert generated (SAN: $san)"
-		return 0
+
+	if command -v openssl >/dev/null 2>&1; then
+		if openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+			-keyout "$JB_KEY_FILE.tmp" -out "$JB_CERT_FILE.tmp" \
+			-subj "/CN=ps5block-jb.home.arpa/O=QWRT ps5block" \
+			-addext "subjectAltName=$san" \
+			-addext "basicConstraints=CA:FALSE" \
+			-addext "keyUsage=digitalSignature,keyEncipherment" \
+			-addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1 \
+			&& [ -s "$JB_CERT_FILE.tmp" ] && [ -s "$JB_KEY_FILE.tmp" ]; then
+			jb_cert_commit "$lan_ip" "openssl" "SAN: $san"
+			return 0
+		fi
+		rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
 	fi
+
+	px5g_bin="$(jb_px5g_bin)"
+	if [ -n "$px5g_bin" ]; then
+		# px5g-mbedtls / px5g-standalone require one subjectAltName entry per -addext flag (never comma-separated)
+		set -- selfsigned -days 3650 -newkey rsa:2048 \
+			-keyout "$JB_KEY_FILE.tmp" -out "$JB_CERT_FILE.tmp" \
+			-subj "/CN=ps5block-jb.home.arpa/O=QWRT ps5block" \
+			-addext "extendedKeyUsage=serverAuth"
+		for d in $JB_DOMAINS; do
+			set -- "$@" -addext "subjectAltName=DNS:$d"
+		done
+		set -- "$@" -addext "subjectAltName=IP:$lan_ip"
+		if "$px5g_bin" "$@" >/dev/null 2>&1 && [ -s "$JB_CERT_FILE.tmp" ] && [ -s "$JB_KEY_FILE.tmp" ]; then
+			jb_cert_commit "$lan_ip" "px5g" "SAN: $san"
+			return 0
+		fi
+		# Older OpenWrt 22.03/23.05 px5g or px5g-wolfssl without -addext: CN-only self-signed still triggers PS5 302 downgrade
+		rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
+		if "$px5g_bin" selfsigned -days 3650 -newkey rsa:2048 \
+			-keyout "$JB_KEY_FILE.tmp" -out "$JB_CERT_FILE.tmp" \
+			-subj "/CN=manuals.playstation.net/O=QWRT ps5block" >/dev/null 2>&1 \
+			&& [ -s "$JB_CERT_FILE.tmp" ] && [ -s "$JB_KEY_FILE.tmp" ]; then
+			jb_cert_commit "$lan_ip" "px5g" "CN=manuals.playstation.net"
+			return 0
+		fi
+		rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
+		jb_set_error "px5g failed to generate jb-host TLS cert; install openssl-util or check /etc/ps5block permissions"
+		log "ERROR: px5g failed to generate jb-host TLS cert"
+		return 1
+	fi
+
 	rm -f "$JB_KEY_FILE.tmp" "$JB_CERT_FILE.tmp"
-	log "ERROR: failed to generate jb-host TLS cert"
+	if command -v openssl >/dev/null 2>&1; then
+		jb_set_error "openssl failed to generate jb-host TLS cert"
+		log "ERROR: failed to generate jb-host TLS cert"
+	else
+		jb_set_error "neither openssl nor px5g found; install openssl-util or px5g-mbedtls"
+		log "ERROR: neither openssl nor px5g found for jb-host cert (install openssl-util or px5g-mbedtls)"
+	fi
 	return 1
 }
 
@@ -999,9 +1105,10 @@ jb_host_stop() {
 }
 
 jb_host_sync() {
-	local lan_ip http_port https_port root mode pmode pdir pdelay cert_fp sig old_sig need_restart=0 item ip bind_http bind_https
+	local lan_ip http_port https_port root mode pmode pdir pdelay cert_fp sig old_sig need_restart=0 item ip bind_http bind_https uhttpd_bin=""
 	if [ "$(cfg enabled 0)" != "1" ] || [ "$(jb_enabled)" != "1" ]; then
 		jb_host_stop
+		rm -f "$JB_ERROR_FILE"
 		return 0
 	fi
 
@@ -1018,12 +1125,27 @@ jb_host_sync() {
 	auto_ftp="$(jb_auto_ftpsrv)"
 
 	if [ ! -r "$root/index.html" ]; then
+		jb_set_error "jb-host root not ready: $root/index.html"
 		log "WARN: jb-host root not ready: $root/index.html"
 		jb_host_stop
 		return 1
 	fi
 	if [ ! -x "$JB_CGI_DIR/jb-http" ] || [ ! -x "$JB_CGI_DIR/jb-https" ]; then
+		jb_set_error "jb-host CGI handlers missing in $JB_CGI_DIR"
 		log "WARN: jb-host CGI handlers missing in $JB_CGI_DIR"
+		jb_host_stop
+		return 1
+	fi
+	if [ -n "${PS5BLOCK_UHTTPD_BIN:-}" ]; then
+		[ -x "$PS5BLOCK_UHTTPD_BIN" ] && uhttpd_bin="$PS5BLOCK_UHTTPD_BIN"
+	elif [ -x /usr/sbin/uhttpd ]; then
+		uhttpd_bin="/usr/sbin/uhttpd"
+	else
+		uhttpd_bin="$(command -v uhttpd 2>/dev/null || true)"
+	fi
+	if [ -z "$uhttpd_bin" ]; then
+		jb_set_error "uhttpd binary not found; install uhttpd"
+		log "ERROR: uhttpd binary not found for jb-host"
 		jb_host_stop
 		return 1
 	fi
@@ -1079,13 +1201,16 @@ EOF
 			bind_https="$bind_https -s $ip:$https_port"
 		done
 		# shellcheck disable=SC2086
-		/usr/sbin/uhttpd -f $bind_http -h "$JB_HTTP_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-http </dev/null >/dev/null 2>&1 &
+		"$uhttpd_bin" -f $bind_http -h "$JB_HTTP_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-http </dev/null >/dev/null 2>&1 &
 		echo $! > "$JB_HTTP_PID"
 		# shellcheck disable=SC2086
-		/usr/sbin/uhttpd -f $bind_https -C "$JB_CERT_FILE" -K "$JB_KEY_FILE" -h "$JB_HTTPS_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-https </dev/null >/dev/null 2>&1 &
+		"$uhttpd_bin" -f $bind_https -C "$JB_CERT_FILE" -K "$JB_KEY_FILE" -h "$JB_HTTPS_STAGE" -x /cgi-bin -I __none__ -D -E /cgi-bin/jb-https </dev/null >/dev/null 2>&1 &
 		echo $! > "$JB_HTTPS_PID"
 		printf '%s\n' "$sig" > "$JB_SIG_FILE"
+		rm -f "$JB_ERROR_FILE"
 		log "jb-host uhttpd started (HTTP $lan_ip:$http_port, HTTPS $lan_ip:$https_port, mode=$mode)"
+	else
+		rm -f "$JB_ERROR_FILE"
 	fi
 	return 0
 }
@@ -1881,11 +2006,19 @@ build_ruleset() { # [--live] : when --live is passed (do_apply/sync/refresh), re
 	echo "}"
 }
 
-# Persist table inet ps5block for fw4 reload / router reboot (idempotent via table+delete+table)
+# Persist table inet ps5block for fw4 reload / router reboot (idempotent via table+delete+table).
+# Stock firewall4 does not pre-create /usr/share/nftables.d/ruleset-post/ until a package creates it.
 persist_ruleset() {
-	local dir="${FW4_PERSIST%/*}"
-	[ -d "$dir" ] || return 0
+	local dir="${FW4_PERSIST%/*}" parent
 	[ -s "$STATE_DIR/ruleset.nft" ] || return 0
+	if [ ! -d "$dir" ]; then
+		parent="${dir%/*}"
+		if [ -d "$parent" ] || command -v fw4 >/dev/null 2>&1; then
+			mkdir -p "$dir" 2>/dev/null || return 0
+		else
+			return 0
+		fi
+	fi
 	{
 		echo "# Auto-generated by ps5block $VERSION — do not edit by hand"
 		cat "$STATE_DIR/ruleset.nft"
@@ -1975,39 +2108,135 @@ l3_hosts() {
 	fi
 }
 
-resolve_updates_into() { # $1=tmp_dir
-	local tmp="$1" h srv t typed=0
-	mkdir -p "$tmp"
-	# QWRT / BusyBox nslookup compatibility: only use -type when supported
-	nslookup --help 2>&1 | grep -q -- '-type' && typed=1
-	for h in $(l3_hosts | sort -u); do
+nslookup_to() { # $1=timeout_sec shift -> nslookup args
+	local sec="$1"; shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout "$sec" nslookup "$@"
+	else
+		nslookup "$@"
+	fi
+}
+
+nslookup_extract_ips() {
+	awk '/^Server:/ { f = 0; next } /^Name:/ { f = 1; next }
+		f && /^Address/ { sub(/^Address[ 0-9]*:[ \t]*/, ""); split($0, a, " "); print a[1] }
+		/has A(AAA)? address / { sub(/.*has A(AAA)? address[ \t]+/, ""); split($0, a, " "); print a[1] }'
+}
+
+# Validate candidate resolver IPv4/IPv6 (allows upstream router RFC1918 like 192.168.1.1; rejects loopback/unspecified)
+valid_resolver_ip() {
+	awk '{
+		s = $1
+		if (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+			split(s, a, ".")
+			if (a[1] >= 1 && a[1] <= 223 && a[1] != 127 && a[2] <= 255 && a[3] <= 255 && a[4] <= 255) print s
+		} else {
+			a6 = tolower(s)
+			if (a6 == "::" || a6 == "::1") next
+			if (a6 ~ /^[0-9a-f:]+$/ && a6 ~ /:/ && a6 !~ /:::/ && a6 !~ /^:[^:]/ && a6 !~ /[^:]:$/) print a6
+		}
+	}'
+}
+
+# Auto-discover real WAN/upstream DNS servers from OpenWrt resolv.conf.auto (never loopback or Fake-IP)
+wan_auto_resolvers() {
+	local f
+	for f in $RESOLV_AUTO_FILES; do
+		[ -r "$f" ] || continue
+		awk '$1 == "nameserver" && NF >= 2 { print $2 }' "$f" 2>/dev/null
+	done | valid_resolver_ip | awk 'NF && !seen[$0]++'
+}
+
+# Ordered candidate resolver pool: user-configured > auto-discovered WAN DNS > domestic & global public DNS.
+# Pre-flight probing selects only reachable resolvers returning real public IPs, eliminating 30s+ timeouts on
+# mainland China ISPs or secondary routers where overseas UDP:53 (1.1.1.1/8.8.8.8) is dropped.
+cfg_resolvers() {
+	{
+		uci -q get ps5block.main.resolver | tr ' ' '\n' | valid_resolver_ip
+		wan_auto_resolvers
+		printf '223.5.5.5\n119.29.29.29\n1.1.1.1\n8.8.8.8\n9.9.9.9\n'
+	} | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ *$//'
+}
+
+# Parallel 1-host pre-flight probe across candidate resolvers (bounded to ~4s total even when offline).
+# Prints up to 3 healthy resolvers preserving priority order (rejects timeouts, NXDOMAIN, and 198.18 Fake-IPs).
+probe_healthy_resolvers() { # $1=tmp_dir $2=typed(0|1) $3=candidates
+	local pdir="$1/preflight" typed="$2" cands="$3" srv idx=0 i ok_srv healthy="" cnt=0
+	mkdir -p "$pdir"
+	for srv in $cands; do
+		idx=$((idx + 1))
 		(
-			for srv in $(cfg_resolvers); do
-				if [ "$typed" = "1" ]; then
-					for t in a aaaa; do
-						nslookup -type=$t "$h" "$srv" 2>/dev/null
-					done
-				else
-					nslookup "$h" "$srv" 2>/dev/null
-				fi
-			done | awk '/^Server:/ { f = 0; next } /^Name:/ { f = 1; next }
-				f && /^Address/ { sub(/^Address[ 0-9]*:[ \t]*/, ""); split($0, a, " "); print a[1] }
-				/has A(AAA)? address / { sub(/.*has A(AAA)? address[ \t]+/, ""); split($0, a, " "); print a[1] }' > "$tmp/$h"
+			if [ "$typed" = "1" ]; then
+				( nslookup_to 4 -type=a "$TEST_HOST" "$srv" 2>/dev/null > "$pdir/$idx.a" ) &
+				( nslookup_to 4 -type=aaaa "$TEST_HOST" "$srv" 2>/dev/null > "$pdir/$idx.aaaa" ) &
+				wait
+				cat "$pdir/$idx.a" "$pdir/$idx.aaaa" 2>/dev/null | nslookup_extract_ips > "$pdir/$idx.raw"
+			else
+				nslookup_to 4 "$TEST_HOST" "$srv" 2>/dev/null | nslookup_extract_ips > "$pdir/$idx.raw"
+			fi
+			if [ -n "$(valid_ip4 < "$pdir/$idx.raw")" ] || [ -n "$(valid_ip6 < "$pdir/$idx.raw")" ]; then
+				printf '%s\n' "$srv" > "$pdir/$idx.ok"
+			fi
 		) &
 	done
 	wait
+	i=1
+	while [ "$i" -le "$idx" ]; do
+		if [ -r "$pdir/$i.ok" ]; then
+			read -r ok_srv < "$pdir/$i.ok" 2>/dev/null || ok_srv=""
+			if [ -n "$ok_srv" ]; then
+				healthy="${healthy:+$healthy }$ok_srv"
+				cnt=$((cnt + 1))
+				[ "$cnt" -ge 3 ] && break
+			fi
+		fi
+		i=$((i + 1))
+	done
+	rm -rf "$pdir"
+	printf '%s\n' "$healthy"
+}
+
+resolve_updates_into() { # $1=tmp_dir
+	local tmp="$1" h srv typed=0 cands healthy max_jobs in_batch=0
+	mkdir -p "$tmp"
+	# QWRT / BusyBox nslookup compatibility: only use -type when supported
+	nslookup --help 2>&1 | grep -q -- '-type' && typed=1
+	cands="$(cfg_resolvers)"
+	healthy="$(probe_healthy_resolvers "$tmp" "$typed" "$cands")"
+	_LAST_RESOLVE_CANDS="$cands"
+	_LAST_RESOLVE_HEALTHY="$healthy"
+	if [ -z "$healthy" ]; then
+		return 1
+	fi
+	max_jobs="$RESOLVE_MAX_JOBS"
+	case "$max_jobs" in ''|*[!0-9]*) max_jobs=12 ;; esac
+	[ "$max_jobs" -lt 1 ] && max_jobs=1
+	for h in $(l3_hosts | sort -u); do
+		(
+			for srv in $healthy; do
+				if [ "$typed" = "1" ]; then
+					nslookup_to 5 -type=a "$h" "$srv" 2>/dev/null
+					nslookup_to 5 -type=aaaa "$h" "$srv" 2>/dev/null
+				else
+					nslookup_to 5 "$h" "$srv" 2>/dev/null
+				fi
+			done | nslookup_extract_ips > "$tmp/$h"
+		) &
+		in_batch=$((in_batch + 1))
+		if [ "$in_batch" -ge "$max_jobs" ]; then
+			wait
+			in_batch=0
+		fi
+	done
+	[ "$in_batch" -gt 0 ] && wait
+	return 0
 }
 
 resolve_updates() {
 	local tmp="$STATE_DIR/resolve.$$"
-	resolve_updates_into "$tmp"
+	resolve_updates_into "$tmp" || true
 	cat "$tmp"/* 2>/dev/null | sort -u
 	rm -rf "$tmp"
-}
-
-cfg_resolvers() {
-	{ uci -q get ps5block.main.resolver | tr ' ' '\n'; printf '1.1.1.1\n8.8.8.8\n9.9.9.9\n'; } \
-		| awk 'NF && !seen[$0]++' | tr '\n' ' '
 }
 
 sync_consoles() {
@@ -2074,7 +2303,14 @@ do_refresh() {
 	[ "$(layer l3_block)" = "1" ] || return 0
 	mode="$(cfg mode ip)"
 	tmp="$STATE_DIR/resolve.$$"
-	resolve_updates_into "$tmp"
+	_LAST_RESOLVE_CANDS=""
+	_LAST_RESOLVE_HEALTHY=""
+	if ! resolve_updates_into "$tmp"; then
+		rm -rf "$tmp"
+		printf 'unreachable|%s|%s\n' "$(date +%s)" "$(echo "$_LAST_RESOLVE_CANDS" | tr ' ' ',')" > "$REFRESH_STATE_FILE" 2>/dev/null || true
+		log "refresh: all candidate DNS resolvers unreachable (${_LAST_RESOLVE_CANDS:-none}); router may be offline or external UDP:53 blocked — keeping previous list"
+		return 0
+	fi
 	v4="$(cat "$tmp"/* 2>/dev/null | sort -u | valid_ip4 | join_comma)"
 	if [ "$mode" = "ip" ]; then
 		# In mode=ip, l3_v6_lan applies whole-LAN: restrict @upd6 strictly to pure Sony update/download CDN hosts (zero shared web/Cloudflare collateral)
@@ -2084,9 +2320,11 @@ do_refresh() {
 	fi
 	rm -rf "$tmp"
 	if [ -z "$v4$v6" ]; then
+		printf 'empty|%s|%s\n' "$(date +%s)" "$(echo "$_LAST_RESOLVE_HEALTHY" | tr ' ' ',')" > "$REFRESH_STATE_FILE" 2>/dev/null || true
 		log "refresh: could not resolve update servers, keeping previous list"
 		return 0
 	fi
+	printf 'ok|%s|%s\n' "$(date +%s)" "$(echo "$_LAST_RESOLVE_HEALTHY" | tr ' ' ',')" > "$REFRESH_STATE_FILE" 2>/dev/null || true
 	[ -n "$v4" ] || v4="$(cat "$STATE_DIR/upd4" 2>/dev/null)"
 	[ -n "$v6" ] || v6="$(cat "$STATE_DIR/upd6" 2>/dev/null)"
 	if [ "$v4" = "$(cat "$STATE_DIR/upd4" 2>/dev/null)" ] && [ "$v6" = "$(cat "$STATE_DIR/upd6" 2>/dev/null)" ] && \
@@ -3769,7 +4007,7 @@ EOF
 		json_close_array
 	json_close_object
 
-	local jb_md jb_rt jb_rt_ok=0 jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_cert=0 jb_cexp="" jb_cert_pair="" jb_hpk="$c_jbh" jb_hspk="$c_jbhs" jb_act=0 jb_dom
+	local jb_md jb_rt jb_rt_ok=0 jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_cert=0 jb_cexp="" jb_cert_pair="" jb_ctool jb_err="" jb_hpk="$c_jbh" jb_hspk="$c_jbhs" jb_act=0 jb_dom
 	local jb_pmode jb_pdir jb_pdir_ok=0 jb_pdelay jb_pnames jb_pcount=0 jb_pn jb_psz jb_psp jb_pcnt jb_pts
 	jb_md="$(jb_mode)"
 	jb_rt="$(jb_root)"
@@ -3781,6 +4019,8 @@ EOF
 	jb_pnames="$(jb_payload_list_names "$jb_pdir")"
 	jb_hp="$(jb_http_port)"
 	jb_hsp="$(jb_https_port)"
+	jb_ctool="$(jb_cert_tool)"
+	jb_err="$(head -c 200 "$JB_ERROR_FILE" 2>/dev/null | tr '\r\n' '  ')"
 	if [ "$jb_en" = "1" ] || [ -f "$JB_HTTP_PID" ]; then
 		jb_uhttpd_running "$JB_HTTP_PID" "$JB_HTTP_STAGE" && jb_hr=1
 	fi
@@ -3847,8 +4087,10 @@ EOF
 		json_add_boolean dns_running "$jb_dr"
 		json_add_int dns_port "$DNS_FWD_PORT"
 		json_add_boolean cert_valid "$jb_cert"
+		json_add_string cert_tool "$jb_ctool"
 		json_add_string cert_file "$JB_CERT_FILE"
 		json_add_string cert_expiry "$jb_cexp"
+		json_add_string error "$jb_err"
 		json_add_int http_packets "$jb_hpk"
 		json_add_int https_packets "$jb_hspk"
 		json_add_array domains
@@ -4180,7 +4422,13 @@ EOF
 		[ "$l3_en" = "1" ] && [ "$applied" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_string "" "l3_empty"
 		if [ "$jb_en" = "1" ]; then
 			[ "$jb_rt_ok" != "1" ] && json_add_string "" "jb_host_root_missing:$jb_rt"
-			[ "$jb_act" != "1" ] && [ "$jb_rt_ok" = "1" ] && json_add_string "" "jb_host_not_running"
+			if [ "$jb_act" != "1" ] && [ "$jb_rt_ok" = "1" ]; then
+				if [ "$jb_cert" != "1" ] && [ "$jb_ctool" = "none" ]; then
+					json_add_string "" "jb_host_missing_cert_tool"
+				else
+					json_add_string "" "jb_host_not_running"
+				fi
+			fi
 			[ "$jb_pmode" = "router_dir" ] && [ "$jb_pcount" -eq 0 ] && json_add_string "" "jb_payload_dir_empty:$jb_pdir"
 		fi
 	fi
@@ -5033,13 +5281,23 @@ diag_listener_lines() {
 		}')"
 	fi
 	if [ -n "$raw" ]; then
+		# Reserve balanced quotas (up to 10 for :5553/:5554 with IPv4 first, plus up to 6 for :53)
+		# so multi-ULA dual-stack LANs never crowd out main :53 listeners.
 		printf '%s\n' "$raw" | sanitize_diag_text | sort -u | awk '
-			/:555[34] / { hi[++nh] = $0; next }
+			/:555[34] / {
+				if ($0 ~ /\[/) hi6[++nh6] = $0
+				else hi4[++nh4] = $0
+				next
+			}
 			{ lo[++nl] = $0 }
 			END {
-				for (i = 1; i <= nh; i++) print hi[i]
-				for (i = 1; i <= nl; i++) print lo[i]
-			}' | head -n 16
+				emitted_hi = 0
+				for (i = 1; i <= nh4 && emitted_hi < 10; i++) { print hi4[i]; emitted_hi++ }
+				for (i = 1; i <= nh6 && emitted_hi < 10; i++) { print hi6[i]; emitted_hi++ }
+				max_lo = 16 - emitted_hi
+				if (max_lo < 6) max_lo = 6
+				for (i = 1; i <= nl && i <= max_lo; i++) print lo[i]
+			}'
 	else
 		echo "none_detected"
 	fi
@@ -5139,9 +5397,9 @@ diag_nft_set_strings() { # $1=nft_table_dump $2=set_name -> comma-separated quot
 
 diag_report() {
 	local st tier pm rel_desc rel_tgt kernel model ov_kb tmp_kb ov_mb tmp_mb
-	local has_fw4 nft_ver has_uhttpd tls_lib ssl_ver dnsm_ver ns_var nc_var fetch_tools
+	local has_fw4 nft_ver has_uhttpd tls_lib ssl_ver px5g_st dnsm_ver ns_var nc_var fetch_tools
 	local uci_dns_port main_dp fo fo_hw ecm_st tbls oc_st ssr_st
-	local st_en st_mode st_app st_per jb_en jb_act jb_mode jb_pmode jb_rdy
+	local st_en st_mode st_app st_per jb_en jb_act jb_mode jb_pmode jb_rdy jb_ctool jb_err rf_st
 	local v6_ov v6_aaaa v6_sp v6_dr v6_da v6_dp v6_dl v6_l3s v6_l3a v6_u6 v6_oc4 v6_oc6
 	local warns last_err nft_dump set_summary log_lines c_line c_summary="" c_total=0 c_act=0
 
@@ -5171,6 +5429,7 @@ diag_report() {
 	tls_lib="$(diag_tls_lib)"
 	ssl_ver="$(openssl version 2>/dev/null | awk '{print $1 " " $2}' || echo missing)"
 	[ -n "$ssl_ver" ] || ssl_ver="missing"
+	[ -n "$(jb_px5g_bin)" ] && px5g_st="yes" || px5g_st="missing"
 	dnsm_ver="$(dnsmasq --version 2>/dev/null | head -n 1 | awk '{print $3}' || echo missing)"
 	[ -n "$dnsm_ver" ] || dnsm_ver="missing"
 	ns_var="$(diag_nslookup_variant)"
@@ -5215,6 +5474,9 @@ diag_report() {
 	jb_mode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.mode')"
 	jb_pmode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.payload_mode')"
 	jb_rdy="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.root_ready')"
+	jb_ctool="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.cert_tool')"
+	jb_err="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.error')"
+	rf_st="$(awk -F'|' '{ print $1; exit }' "$REFRESH_STATE_FILE" 2>/dev/null || true)"
 
 	v6_ov="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.overall')"
 	v6_aaaa="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.aaaa_test')"
@@ -5232,6 +5494,9 @@ diag_report() {
 
 	warns="$(printf '%s\n' "$st" | jsonfilter -q -e '@.warnings[*]' | tr '\n' ',' | sed 's/,$//')"
 	last_err="$(head -c 200 "$STATE_DIR/error" 2>/dev/null | tr '\r\n' '  ')"
+	if [ -n "$jb_err" ]; then
+		last_err="${last_err:+$last_err; }jb_host: $jb_err"
+	fi
 
 	# Summarize only managed/detected PS5 consoles (never dump full DHCP client table)
 	while IFS= read -r c_line; do
@@ -5270,7 +5535,7 @@ EOF
 		echo "- Free Space: /overlay=$ov_mb (${ov_kb} KB) | /tmp=$tmp_mb (${tmp_kb} KB)"
 		echo ""
 		echo "## 2. Core Dependencies & Tool Variants"
-		echo "- fw4=$has_fw4 | nft=$nft_ver | uhttpd=$has_uhttpd | tls_lib=$tls_lib | openssl=$ssl_ver"
+		echo "- fw4=$has_fw4 | nft=$nft_ver | uhttpd=$has_uhttpd | tls_lib=$tls_lib | openssl=$ssl_ver | px5g=$px5g_st"
 		echo "- dnsmasq=$dnsm_ver | nslookup=$ns_var | nc=$nc_var | pkgmgr=$pm | fetch=$fetch_tools"
 		echo ""
 		echo "## 3. DNS / Network / Coexisting Plugins (No Secrets)"
@@ -5283,7 +5548,7 @@ EOF
 		echo "- Other Plugins: PassWall=$(diag_plugin_state passwall "$tbls") PassWall2=$(diag_plugin_state passwall2 "$tbls") HomeProxy=$(diag_plugin_state homeproxy "$tbls") Nikki/Mihomo=$(diag_plugin_state nikki "$tbls") SSR+=$ssr_st AdGuardHome=$(diag_plugin_state adguardhome "$tbls") SmartDNS=$(diag_plugin_state smartdns "$tbls") MosDNS=$(diag_plugin_state mosdns "$tbls")"
 		echo ""
 		echo "## 4. ps5block Runtime, IPv6 Check & Recent Logs"
-		echo "- State: enabled=$st_en mode=$st_mode lan_only=$(lan_only_mode) applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy)"
+		echo "- State: enabled=$st_en mode=$st_mode lan_only=$(lan_only_mode) applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy,cert_tool=${jb_ctool:-none})${rf_st:+ refresh=$rf_st}"
 		echo "- Consoles (OUI-masked): total=$c_total active=$c_act [${c_summary:-none}]"
 		echo "- IPv6 Check: overall=$v6_ov aaaa=$v6_aaaa(:${v6_sp:-5554}) dns_v6=$v6_dr(active=$v6_da,pkts=$v6_dp,leak=$v6_dl) l3_v6=$v6_l3s(active=$v6_l3a,upd6=$v6_u6) oc_v4_ok=$v6_oc4 oc_v6_ok=$v6_oc6"
 		echo "- Warnings: ${warns:-none}"
@@ -5418,6 +5683,7 @@ case "$cmd" in
 	dns-forwarder-conf) dns_forwarder_conf ;;
 	dns-v6-guard-conf)  dns_v6_guard_conf ;;
 	upstream-dns)  upstream_dns_target ;;
+	resolvers)     cfg_resolvers ;;
 	l3-hosts)      l3_hosts ;;
 	l3-v6-hosts)   l3_v6_hosts ;;
 	version)       echo "$VERSION" ;;

@@ -25,7 +25,7 @@
 - **必需库与实测参考版本**：
   - `firewall4`（`2023-09-01`）+ `nftables-json` / `nftables`（`1.0.8`，建议 `≥ 1.0`）
   - `uhttpd`（`2025-10-03`）+ `libustream-openssl` / `uhttpd-mod-tls`
-  - `openssl-util`（`3.0.22` / `libopenssl3`，建议 `≥ 1.1.1 / 3.0`）
+  - `openssl-util`（`3.0.22` / `libopenssl3`）**或** `px5g-mbedtls` / `px5g-standalone`（OpenWrt / ImmortalWrt `luci-ssl` 默认内置 `px5g`，二选一即可）
   - `dnsmasq-full` 或 `dnsmasq`（`2.93`，建议 `≥ 2.86`）
   - `luci-base`（`26.274`）+ `rpcd`（`2024-09-17`）+ `uhttpd-mod-ubus`
   - `busybox`（`1.33.2`，OpenWrt 默认内置）

@@ -19,7 +19,7 @@ An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI p
 | :--- | :--- | :--- | :--- |
 | `firewall4` (`fw4`) + `nftables` | `fw4` / `nftables ≥ 1.0` | `firewall4 2023-09-01` / `nftables-json 1.0.8` | 3-layer update blocking & transparent traffic redirect |
 | `uhttpd` + TLS backend | HTTPS + CGI enabled | `uhttpd 2025-10-03` + `libustream-openssl` | Local offline HTTP/HTTPS host & shell CGI payload folder streaming |
-| `openssl-util` (`libopenssl`) | `OpenSSL ≥ 1.1.1 / 3.0` | `openssl-util 3.0.22` (`libopenssl3`) | Auto-generates 10-year self-signed SAN cert for `:18443` |
+| `openssl-util` or `px5g` (`px5g-mbedtls`) | Either one | `openssl-util 3.0.22` / `px5g-mbedtls` | Auto-generates 10-year self-signed SAN cert for `:18443` (works out-of-the-box with stock OpenWrt/ImmortalWrt `px5g`) |
 | `dnsmasq` / `dnsmasq-full` | `dnsmasq ≥ 2.86` | `dnsmasq-full 2.93` | Dedicated PS5 DNS forwarder & 5 User's Guide domain hijack |
 | `luci-base` + `rpcd` | OpenWrt `22.03+` LuCI | `luci-base 26.274` / `rpcd 2024-09-17` / `uhttpd-mod-ubus` | LuCI Web UI & ubus backend |
 | `busybox` | Built-in | `BusyBox 1.33.2` | POSIX shell, `awk`, `nc`, `sha256sum` |
@@ -69,7 +69,7 @@ Deploy the latest release of https://github.com/sumuen/qwrt-ps5-jailbreak to my 
 - User: root, Password: <ROUTER_PASSWORD>
 
 Please execute these steps:
-1. Connect via SSH, verify the router uses firewall4 (fw4) / nftables (`command -v fw4 && nft --version`), check uhttpd/dnsmasq/openssl availability, detect opkg vs apk, and check free space on /overlay (`df -m /overlay`). If the router is legacy fw3/iptables-only, stop and inform me immediately.
+1. Connect via SSH, verify the router uses firewall4 (fw4) / nftables (`command -v fw4 && nft --version`), check uhttpd/dnsmasq/openssl-or-px5g availability, detect opkg vs apk, and check free space on /overlay (`df -m /overlay`). If the router is legacy fw3/iptables-only, stop and inform me immediately.
 2. If free space >= 10 MB, download the standard all-in-one package (luci-app-ps5block_*_all.ipk or luci-app-ps5block-*.apk); if < 10 MB, tell me first and use the ~75 KB blob-free core package (luci-app-ps5block-core) instead.
 3. Download SHA256SUMS.txt from the same release, verify the package SHA-256 before installing, then install and clear the LuCI cache.
 4. Enable update protection and offline jailbreak hosting (ps5block enable && ps5block jb-host on), then run ps5block detect and ps5block status to confirm the service is healthy and check if any PS5 is detected on LAN.
@@ -83,7 +83,7 @@ Please execute these steps:
 - **Cannot install or open LuCI yet (1-line SSH pre-check)**: Run this read-only, zero-secret command over SSH and paste its output in your issue report to immediately inspect firmware type, `fw4`, core dependencies, package manager (`opkg` vs `apk`), and `/overlay` free space:
 
 ```sh
-sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
+sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) px5g=$(command -v px5g || [ -x /usr/sbin/px5g ] && echo /usr/sbin/px5g || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
 ```
 
 ## Documentation
