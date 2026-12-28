@@ -26,13 +26,42 @@
 
 ## 界面预览
 
-| PS5 用户指南越狱首页 | 路由器后台（桌面端） |
-| :---: | :---: |
-| ![PS5 越狱首页](docs/images/zh/ps5-jailbreak.png) | ![LuCI 越狱总览](docs/images/zh/luci-overview-desktop.png) |
+<table>
+  <tr>
+    <th align="center">PS5 用户指南越狱首页（按固件自动推荐入口）</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/zh/ps5-jailbreak.png" alt="PS5 用户指南越狱首页" width="100%" />
+    </td>
+  </tr>
+</table>
 
-| 路由器后台（手机端） | 推送载荷（Payload） |
-| :---: | :---: |
-| <img src="docs/images/zh/luci-overview-mobile.png" width="260" alt="LuCI 手机端" /> | ![推送载荷](docs/images/zh/luci-payload.png) |
+<table>
+  <tr>
+    <th width="64%" align="center">路由器后台 · 主机概览（桌面端）</th>
+    <th width="36%" align="center">路由器后台 · 主机概览（手机端）</th>
+  </tr>
+  <tr>
+    <td width="64%" align="center" valign="middle">
+      <img src="docs/images/zh/luci-overview-desktop.png" alt="路由器后台（桌面端）" width="100%" />
+    </td>
+    <td width="36%" align="center" valign="middle">
+      <img src="docs/images/zh/luci-overview-mobile.png" alt="路由器后台（手机端）" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <th align="center">路由器后台 · 载荷工具（直推载荷 · 路由器自动推送库 · 日版锁区工具箱）</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/zh/luci-payload.png" alt="载荷工具" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ## 功能简介
 

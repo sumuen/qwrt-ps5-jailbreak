@@ -26,13 +26,42 @@ An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI p
 
 ## Screenshots
 
-| PS5 User's Guide Jailbreak Page | Router LuCI Overview (Desktop) |
-| :---: | :---: |
-| ![PS5 Jailbreak Page](docs/images/en/ps5-jailbreak.png) | ![LuCI Overview Desktop](docs/images/en/luci-overview-desktop.png) |
+<table>
+  <tr>
+    <th align="center">PS5 User's Guide Jailbreak Page (Auto-Matched Firmware Entry)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/en/ps5-jailbreak.png" alt="PS5 User's Guide Jailbreak Page" width="100%" />
+    </td>
+  </tr>
+</table>
 
-| Router LuCI Overview (Mobile) | Payload Sender |
-| :---: | :---: |
-| <img src="docs/images/en/luci-overview-mobile.png" width="260" alt="LuCI Overview Mobile" /> | ![Payload Sender](docs/images/en/luci-payload.png) |
+<table>
+  <tr>
+    <th width="64%" align="center">Router LuCI Overview (Desktop)</th>
+    <th width="36%" align="center">Router LuCI Overview (Mobile)</th>
+  </tr>
+  <tr>
+    <td width="64%" align="center" valign="middle">
+      <img src="docs/images/en/luci-overview-desktop.png" alt="Router LuCI Overview Desktop" width="100%" />
+    </td>
+    <td width="36%" align="center" valign="middle">
+      <img src="docs/images/en/luci-overview-mobile.png" alt="Router LuCI Overview Mobile" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <th align="center">Router LuCI · Payloads &amp; Tools (Direct Push · Autoload Folder · JP Starter Toolbox)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/en/luci-payload.png" alt="Router LuCI Payloads and Tools" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ## Features
 
