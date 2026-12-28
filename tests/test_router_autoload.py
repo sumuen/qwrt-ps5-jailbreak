@@ -1424,10 +1424,11 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         fake_nslookup = self.mock_bin / "nslookup"
         fake_nslookup.write_text(
             "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then echo "Usage: nslookup [-opt ...] [host [server]]"; exit 0; fi\n'
             f'printf "%s\\n" "$*" >> "{nslookup_log}"\n'
             f'mode="$(cat "{nslookup_mode}" 2>/dev/null)"\n'
             'case "$*" in\n'
-            '  *-type=aaaa*)\n'
+            '  *-q=AAAA*)\n'
             '    if [ "$mode" = "aaaa_leak" ]; then\n'
             '      printf "Server:\\t127.0.0.1\\nAddress:\\t127.0.0.1#53\\n\\nName:\\tdus01.ps5.update.playstation.net\\nAddress: 2600:1408::1\\n"\n'
             "      exit 0\n"
@@ -1546,7 +1547,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.assertTrue(v6_ok["oc_v6_hijack"])
         self.assertEqual(v6_ok["oc_v6_hijack_port"], "53")
         self.assertTrue(v6_ok["oc_v6_hijack_ok"])
-        self.assertIn("-port=5353 -type=aaaa dus01.ps5.update.playstation.net 127.0.0.1", nslookup_log.read_text(encoding="utf-8"))
+        self.assertIn("-port=5353 -q=AAAA dus01.ps5.update.playstation.net 127.0.0.1", nslookup_log.read_text(encoding="utf-8"))
         self.assertFalse(any(w.startswith("openclash_dns_port_collision") for w in parsed_ok["warnings"]))
 
         # Scenario B: OpenClash IPv6 DNS hijack mistakenly points to :5553 AND AAAA resolves!
@@ -1604,6 +1605,330 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.assertEqual(parsed_v4["ipv6_check"]["dns_v6_packets"], 11)
         self.assertEqual(parsed_v4["layers"]["dns_strict"]["packets"], 15)
 
+    def test_qwrt_busybox_nslookup_compat_and_ipv4_collision(self) -> None:
+        """Simulate real QWRT BusyBox v1.33.2 nslookup_lede semantics strictly."""
+        jshn_shim = self.base / "jshn-qwrt-ns.sh"
+        jshn_shim.write_text(
+            "#!/bin/sh\n"
+            "JSHN_PY='import json, sys\n"
+            "ops = [line.split(\"\\t\", 2) for line in sys.stdin.read().splitlines() if line]\n"
+            "root = {}\n"
+            "stack = [root]\n"
+            "for op in ops:\n"
+            "    kind = op[0]\n"
+            "    if kind == \"obj\":\n"
+            "        k = op[1]; node = {}\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(node)\n"
+            "        else: cur[k] = node\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"arr\":\n"
+            "        k = op[1]; node = []\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(node)\n"
+            "        else: cur[k] = node\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"pop\":\n"
+            "        stack.pop()\n"
+            "    else:\n"
+            "        k, v = op[1], (op[2] if len(op) > 2 else \"\")\n"
+            "        if kind == \"int\": val = int(v) if v.lstrip(\"-\").isdigit() else 0\n"
+            "        elif kind == \"bool\": val = (v in (\"1\", \"true\"))\n"
+            "        else: val = v\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(val)\n"
+            "        else: cur[k] = val\n"
+            "print(json.dumps(root))'\n"
+            "json_init() { JSHN_LOG=\"$PS5BLOCK_STATE_DIR/.jshn-qwrt.log\"; : > \"$JSHN_LOG\"; }\n"
+            "json_add_string() { printf 'str\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_int() { printf 'int\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_boolean() { printf 'bool\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_object() { printf 'obj\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_object() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_add_array() { printf 'arr\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_array() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_dump() { python3 -c \"$JSHN_PY\" < \"$JSHN_LOG\"; }\n",
+            encoding="utf-8",
+        )
+
+        ns_log = self.base / "qwrt_nslookup.log"
+        ns_mode = self.base / "qwrt_nslookup.mode"
+        nft_dstnat = self.base / "qwrt_dstnat.txt"
+        oc_conf = self.base / "qwrt_oc.conf"
+        oc_conf.write_text("# mock oc\n", encoding="utf-8")
+
+        # Strict QWRT BusyBox v1.33.2 nslookup_lede emulator:
+        # - rejects -type=*, -port=*, lowercase -q=aaaa
+        # - accepts -q=AAAA and -p <numeric_port>
+        # - prints real QWRT "has AAAA address" / "*** Can't find ...: No answer" / NXDOMAIN
+        fake_ns = self.mock_bin / "nslookup"
+        fake_ns.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then\n'
+            '  printf "BusyBox v1.33.2 (2025-12-01 00:00:00 UTC) multi-call binary.\\n\\nUsage: nslookup HOST [SERVER]\\n"\n'
+            "  exit 0\n"
+            "fi\n"
+            f'printf "%s\\n" "$*" >> "{ns_log}"\n'
+            "qtype=''\n"
+            "port='53'\n"
+            "host=''\n"
+            "while [ $# -gt 0 ]; do\n"
+            '  case "$1" in\n'
+            '    -type=*)\n'
+            '      echo "nslookup: invalid number \x27${1#-t}\x27" >&2\n'
+            "      exit 1\n"
+            "      ;;\n"
+            '    -port=*)\n'
+            '      echo "nslookup: invalid number \x27${1#-p}\x27" >&2\n'
+            "      exit 1\n"
+            "      ;;\n"
+            '    -p)\n'
+            "      shift\n"
+            '      case "$1" in ""|*[!0-9]*) echo "nslookup: invalid number \x27$1\x27" >&2; exit 1 ;; esac\n'
+            '      port="$1"\n'
+            "      ;;\n"
+            '    -q=*)\n'
+            '      qt="${1#-q=}"\n'
+            '      case "$qt" in\n'
+            "        A|AAAA|CNAME|MX|NS|PTR|SOA|SRV|TXT|ANY) qtype=\"$qt\" ;;\n"
+            '        *) echo "Invalid query type \\"$qt\\"" >&2; exit 1 ;;\n'
+            "      esac\n"
+            "      ;;\n"
+            '    -*)\n'
+            '      echo "nslookup: unrecognized option: $1" >&2\n'
+            "      exit 1\n"
+            "      ;;\n"
+            "    *)\n"
+            '      [ -z "$host" ] && host="$1"\n'
+            "      ;;\n"
+            "  esac\n"
+            "  shift\n"
+            "done\n"
+            f'mode="$(cat "{ns_mode}" 2>/dev/null)"\n'
+            'if [ "$qtype" = "AAAA" ]; then\n'
+            '  case "$mode" in\n'
+            "    has_aaaa)\n"
+            '      printf "Server:\\t\\t127.0.0.1\\nAddress:\\t127.0.0.1:%s\\n\\n%s\\thas AAAA address 2606:4700:10::6814:179a\\n" "$port" "$host"\n'
+            "      exit 0\n"
+            "      ;;\n"
+            "    no_answer)\n"
+            '      printf "Server:\\t\\t127.0.0.1\\nAddress:\\t127.0.0.1:%s\\n\\n*** Can\\047t find %s: No answer\\n" "$port" "$host"\n'
+            "      exit 1\n"
+            "      ;;\n"
+            "    *)\n"
+            '      printf "Server:\\t\\t127.0.0.1\\nAddress:\\t127.0.0.1:%s\\n\\n** server can\\047t find %s: NXDOMAIN\\n" "$port" "$host"\n'
+            "      exit 1\n"
+            "      ;;\n"
+            "  esac\n"
+            "else\n"
+            '  printf "Server:\\t\\t127.0.0.1\\nAddress:\\t127.0.0.1:%s\\n\\n** server can\\047t find %s: NXDOMAIN\\n" "$port" "$host"\n'
+            "  exit 1\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        fake_ns.chmod(fake_ns.stat().st_mode | stat.S_IXUSR)
+
+        fake_pidof = self.mock_bin / "pidof"
+        fake_pidof.write_text("#!/bin/sh\n[ \"$1\" = \"clash_meta\" ] && echo 5151 && exit 0\nexit 1\n", encoding="utf-8")
+        fake_pidof.chmod(fake_pidof.stat().st_mode | stat.S_IXUSR)
+
+        fake_nft = self.mock_bin / "nft"
+        fake_nft.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            f'  "list chain inet fw4 dstnat") cat "{nft_dstnat}" ;;\n'
+            '  "list chain inet fw4 openclash") echo "chain openclash {}" ;;\n'
+            '  "list chain inet fw4 openclash_v6") echo "chain openclash_v6 {}" ;;\n'
+            '  "list table inet ps5block")\n'
+            '    printf "table inet ps5block {\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 5 bytes 400 redirect to :5353 comment \\"force_dns_v6_lan\\"\\n  }\\n  chain block {\\n    iifname @lan_if ip6 daddr @upd6 counter packets 2 bytes 160 drop comment \\"l3_v6_lan\\"\\n  }\\n}\\n"\n'
+            "    ;;\n"
+            '  "list set inet ps5block upd6") printf "set upd6 {\\n  elements = { 2600:1408::1 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block upd4") printf "set upd4 {\\n  elements = { 1.2.3.4 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block doh4"|"list set inet ps5block doh6") printf "set d {\\n  elements = { 1.1.1.1 }\\n}\\n" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        fake_nft.chmod(fake_nft.stat().st_mode | stat.S_IXUSR)
+
+        fake_arp = self.base / "arp-qwrt"
+        fake_arp.write_text("IP address HW type Flags HW address Mask Device\n", encoding="utf-8")
+        fake_leases = self.base / "leases-qwrt"
+        fake_leases.write_text("", encoding="utf-8")
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.dns_strict": "0",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.blocklist": "updates",
+            "dhcp.lan.ra": "server",
+            "dhcp.lan.dhcpv6": "server",
+            "dhcp.cfg01411c": "dnsmasq",
+            "dhcp.cfg01411c.address": "/update.playstation.net/",
+            "dhcp.@dnsmasq[0].port": "5353",
+            "openclash.config.en_mode": "redir-host",
+            "openclash.config.enable_redirect_dns": "1",
+            "openclash.config.ipv6_enable": "1",
+            "openclash.config.dns_port": "7874",
+        })
+
+        env = {
+            "PS5BLOCK_JSHN": str(jshn_shim),
+            "PS5BLOCK_ARP": str(fake_arp),
+            "PS5BLOCK_LEASES": str(fake_leases),
+            "PS5BLOCK_CONNTRACK": str(self.base / "no-conntrack"),
+            "PS5BLOCK_OC_CONF": str(oc_conf),
+            "PS5BLOCK_SHARE": str(REPO_ROOT / "src/usr/share/ps5block"),
+            "PS5BLOCK_SKIP_PROBE": "1",
+        }
+
+        nft_dstnat.write_text(
+            'chain dstnat {\n'
+            '  meta nfproto ipv4 udp dport 53 counter packets 20 bytes 1600 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '  ip6 nexthdr udp udp dport 53 counter packets 10 bytes 800 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        # 1. QWRT NXDOMAIN on custom port 5353 (-p 5353 -q=AAAA)
+        ns_mode.write_text("nxdomain", encoding="utf-8")
+        proc_nx = self.run_cli("status-json", extra_env=env)
+        self.assertEqual(proc_nx.returncode, 0, proc_nx.stderr)
+        st_nx = json.loads(proc_nx.stdout)
+        self.assertEqual(st_nx["ipv6_check"]["aaaa_test"], "blocked")
+        self.assertEqual(st_nx["ipv6_check"]["overall"], "ok")
+        self.assertEqual(st_nx["layers"]["dns"]["test"], "blocked")
+        logged = ns_log.read_text(encoding="utf-8")
+        self.assertIn("-p 5353 -q=AAAA dus01.ps5.update.playstation.net 127.0.0.1", logged)
+        self.assertNotIn("-type=", logged)
+        self.assertNotIn("-port=", logged)
+
+        # 2. QWRT real AAAA leak format ("<host>\thas AAAA address <ipv6>") -> resolves + bad
+        ns_mode.write_text("has_aaaa", encoding="utf-8")
+        proc_leak = self.run_cli("status-json", extra_env=env)
+        self.assertEqual(proc_leak.returncode, 0, proc_leak.stderr)
+        st_leak = json.loads(proc_leak.stdout)
+        self.assertEqual(st_leak["ipv6_check"]["aaaa_test"], "resolves")
+        self.assertEqual(st_leak["ipv6_check"]["overall"], "bad")
+        self.assertIn("ipv6_aaaa_not_blocked", st_leak["warnings"])
+
+        # 3. QWRT "*** Can't find ...: No answer" (NOERROR/NODATA) -> nodata + bad
+        ns_mode.write_text("no_answer", encoding="utf-8")
+        proc_nodata = self.run_cli("status-json", extra_env=env)
+        self.assertEqual(proc_nodata.returncode, 0, proc_nodata.stderr)
+        st_nodata = json.loads(proc_nodata.stdout)
+        self.assertEqual(st_nodata["ipv6_check"]["aaaa_test"], "nodata")
+        self.assertEqual(st_nodata["ipv6_check"]["overall"], "bad")
+        self.assertIn("ipv6_aaaa_not_blocked", st_nodata["warnings"])
+
+        # 4. IPv4-only OpenClash :5553 collision (v4 -> :5553, v6 -> :53) -> bad + IPv4 warning
+        ns_mode.write_text("nxdomain", encoding="utf-8")
+        nft_dstnat.write_text(
+            'chain dstnat {\n'
+            '  meta nfproto ipv4 udp dport 53 counter packets 20 bytes 1600 redirect to :5553 comment "OpenClash DNS Hijack"\n'
+            '  ip6 nexthdr udp udp dport 53 counter packets 10 bytes 800 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        proc_v4col = self.run_cli("status-json", extra_env=env)
+        self.assertEqual(proc_v4col.returncode, 0, proc_v4col.stderr)
+        st_v4col = json.loads(proc_v4col.stdout)
+        self.assertFalse(st_v4col["ipv6_check"]["oc_v4_hijack_ok"])
+        self.assertTrue(st_v4col["ipv6_check"]["oc_v6_hijack_ok"])
+        self.assertEqual(st_v4col["ipv6_check"]["oc_v4_hijack_port"], "5553")
+        self.assertEqual(st_v4col["ipv6_check"]["oc_v6_hijack_port"], "53")
+        self.assertEqual(st_v4col["ipv6_check"]["overall"], "bad")
+        self.assertIn("openclash_dns_port_collision:IPv4:5553", st_v4col["warnings"])
+
+        # Real BusyBox sh + real BusyBox nslookup wire-level UDP DNS test on a custom non-53 port
+        # (Ubuntu busybox sh uses SH_STANDALONE applets, so wire UDP exercises real busybox nslookup end-to-end)
+        busybox_bin = shutil.which("busybox")
+        if busybox_bin:
+            import socket
+
+            dns_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            dns_sock.bind(("127.0.0.1", 0))
+            dns_port = dns_sock.getsockname()[1]
+            dns_sock.settimeout(0.2)
+            stop_dns = threading.Event()
+            dns_reply_mode = {"kind": "nxdomain"}
+
+            def serve_udp_dns() -> None:
+                while not stop_dns.is_set():
+                    try:
+                        pkt, addr = dns_sock.recvfrom(512)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if len(pkt) < 12:
+                        continue
+                    txid = pkt[:2]
+                    qsec = pkt[12:]
+                    if dns_reply_mode["kind"] == "aaaa":
+                        # Standard response, 1 AAAA answer pointing to compressed qname (0xc00c)
+                        ans = b"\xc0\x0c\x00\x1c\x00\x01\x00\x00\x00\x3c\x00\x10" + socket.inet_pton(
+                            socket.AF_INET6, "2606:4700:10::6814:179a"
+                        )
+                        resp = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + qsec + ans
+                    else:
+                        resp = txid + b"\x81\x83\x00\x01\x00\x00\x00\x00\x00\x00" + qsec
+                    dns_sock.sendto(resp, addr)
+
+            dns_thread = threading.Thread(target=serve_udp_dns, daemon=True)
+            dns_thread.start()
+            try:
+                self.write_uci_kv({
+                    "ps5block.main.enabled": "1",
+                    "ps5block.main.mode": "ip",
+                    "ps5block.main.dns_block": "1",
+                    "ps5block.main.force_dns": "1",
+                    "ps5block.main.dns_strict": "0",
+                    "ps5block.main.l3_block": "1",
+                    "ps5block.main.blocklist": "updates",
+                    "dhcp.lan.ra": "server",
+                    "dhcp.lan.dhcpv6": "server",
+                    "dhcp.cfg01411c": "dnsmasq",
+                    "dhcp.cfg01411c.address": "/update.playstation.net/",
+                    "dhcp.@dnsmasq[0].port": str(dns_port),
+                })
+                bb_env = os.environ.copy()
+                bb_env.update(env)
+                bb_env["PATH"] = f"{self.mock_bin}:{bb_env['PATH']}"
+                bb_env["PS5BLOCK_STATE_DIR"] = str(self.state_dir)
+                bb_env["QUIET"] = "1"
+
+                bb_nx = subprocess.run(
+                    [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "status-json"],
+                    env=bb_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                bb_nx_st = json.loads(bb_nx.stdout)
+                self.assertEqual(bb_nx_st["ipv6_check"]["main_dns_port"], dns_port)
+                self.assertEqual(bb_nx_st["ipv6_check"]["aaaa_test"], "blocked")
+                self.assertEqual(bb_nx_st["ipv6_check"]["overall"], "ok")
+
+                dns_reply_mode["kind"] = "aaaa"
+                bb_leak = subprocess.run(
+                    [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "status-json"],
+                    env=bb_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                bb_leak_st = json.loads(bb_leak.stdout)
+                self.assertEqual(bb_leak_st["ipv6_check"]["aaaa_test"], "resolves")
+                self.assertEqual(bb_leak_st["ipv6_check"]["overall"], "bad")
+            finally:
+                stop_dns.set()
+                dns_sock.close()
+                dns_thread.join(timeout=2)
+
 
 class TestFrontendAndUiContracts(unittest.TestCase):
     def test_zero_css_gradients(self) -> None:
@@ -1654,6 +1979,7 @@ class TestFrontendAndUiContracts(unittest.TestCase):
             "ipv6_check",
             "IPv6 Anti-Leak Self-Check",
             "openclash_dns_port_collision",
+            "OpenClash IPv4 hijack → :%s (Collision!)",
             "ipv6_aaaa_not_blocked",
             "dns_hijack_v6_port",
             "aaaa_test",

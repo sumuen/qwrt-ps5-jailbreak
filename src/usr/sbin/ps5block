@@ -803,27 +803,65 @@ dns_entry_present() {
 	return 1
 }
 
+# Execute local nslookup against 127.0.0.1 handling OpenWrt/QWRT BusyBox (-p PORT, -q=AAAA),
+# upstream BusyBox (-port=PORT, -q=AAAA), and BIND (-port=PORT, -q=AAAA).
+nslookup_local() { # host port [qtype]
+	local host="$1" mp="${2:-53}" qtype="$3" help_out="" use_short_p=0 out=""
+	if [ "$mp" = "53" ]; then
+		if [ -n "$qtype" ]; then
+			nslookup "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+		else
+			nslookup "$host" 127.0.0.1 </dev/null 2>&1
+		fi
+		return
+	fi
+	# OpenWrt/QWRT BusyBox nslookup_lede prints BusyBox help without "-type" and expects "-p PORT"
+	help_out="$(nslookup --help </dev/null 2>&1)"
+	if printf '%s\n' "$help_out" | grep -qi 'busybox' && ! printf '%s\n' "$help_out" | grep -q -- '-type'; then
+		use_short_p=1
+	fi
+	if [ "$use_short_p" = "1" ]; then
+		if [ -n "$qtype" ]; then
+			nslookup -p "$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+		else
+			nslookup -p "$mp" "$host" 127.0.0.1 </dev/null 2>&1
+		fi
+		return
+	fi
+	if [ -n "$qtype" ]; then
+		out="$(nslookup "-port=$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1)"
+	else
+		out="$(nslookup "-port=$mp" "$host" 127.0.0.1 </dev/null 2>&1)"
+	fi
+	# Fallback for standalone nslookup_lede binaries whose --help omits "BusyBox"
+	if printf '%s\n' "$out" | grep -qiE "invalid number 'ort=|invalid option|unrecognized option"; then
+		if [ -n "$qtype" ]; then
+			nslookup -p "$mp" "-q=$qtype" "$host" 127.0.0.1 </dev/null 2>&1
+		else
+			nslookup -p "$mp" "$host" 127.0.0.1 </dev/null 2>&1
+		fi
+		return
+	fi
+	printf '%s\n' "$out"
+}
+
 dns_test_host() { # host [port] -> blocked | resolves | error
 	local host="$1" mp="${2:-$(main_dns_port)}" out
-	if [ "$mp" = "53" ]; then
-		out="$(nslookup "$host" 127.0.0.1 2>&1)"
-	else
-		out="$(nslookup -port="$mp" "$host" 127.0.0.1 2>&1)"
-	fi
-	if echo "$out" | grep -qiE "NXDOMAIN|Non-existent domain|can.t find|not found"; then echo blocked
+	out="$(nslookup_local "$host" "$mp" "")"
+	if echo "$out" | grep -qiE "NXDOMAIN|Non-existent domain|not found"; then echo blocked
+	elif echo "$out" | grep -qiE "has A(AAA)? address[[:space:]]+"; then echo resolves
 	elif echo "$out" | awk '/^Name:/ {f=1} f && /^Address/ {ok=1} END {exit !ok}'; then echo resolves
+	elif echo "$out" | grep -qiE "can.t find" && ! echo "$out" | grep -qiE "No answer"; then echo blocked
 	else echo error; fi
 }
 
 dns_test_host_aaaa() { # host [port] -> blocked | resolves | nodata | error
 	local host="$1" mp="${2:-$(main_dns_port)}" out
-	if [ "$mp" = "53" ]; then
-		out="$(nslookup -type=aaaa "$host" 127.0.0.1 2>&1)"
-	else
-		out="$(nslookup -port="$mp" -type=aaaa "$host" 127.0.0.1 2>&1)"
-	fi
-	# Require explicit NXDOMAIN so upstream NOERROR/NODATA is never mistaken for a local block
+	out="$(nslookup_local "$host" "$mp" "AAAA")"
+	# Require explicit NXDOMAIN so upstream NOERROR/NODATA is never mistaken for a local block.
+	# QWRT/OpenWrt BusyBox nslookup prints "<host>\thas AAAA address <ipv6>" without Name:/Address: lines.
 	if echo "$out" | grep -qiE "NXDOMAIN|Non-existent domain"; then echo blocked
+	elif echo "$out" | grep -qiE "has AAAA address[[:space:]]+[0-9a-f:]+"; then echo resolves
 	elif echo "$out" | awk '/^Name:/ {f=1} f && /^Address/ {ok=1} END {exit !ok}'; then echo resolves
 	elif echo "$out" | grep -qiE "No answer|^Name:"; then echo nodata
 	else echo error; fi

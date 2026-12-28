@@ -721,6 +721,7 @@ NEW_ZH = {
     "Port :5553 collision!": "误指 :5553 冲突！",
     "Waiting IPs": "等待刷新列表",
     "Rule: %s · @upd6: %d · Dropped: %d": "规则：%s · @upd6 数量：%d · 已拦截：%d",
+    "OpenClash IPv4 hijack → :%s (Collision!)": "OpenClash IPv4 劫持指向 :%s（冲突！）",
     "OpenClash IPv6 hijack → :%s (Collision!)": "OpenClash IPv6 劫持指向 :%s（冲突！）",
     "OpenClash IPv6 hijack target: :%s (not :5553, OK)": "OpenClash IPv6 劫持目标：:%s（非 :5553，正常）",
     "OpenClash IPv6 hijack: none (OK)": "OpenClash 未启用 IPv6 DNS 劫持（正常）",

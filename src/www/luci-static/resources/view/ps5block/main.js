@@ -864,6 +864,11 @@ return view.extend({
 				E('div', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
 			];
 			if (v6.oc_running) {
+				if (!v6.oc_v4_hijack_ok) {
+					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
+						badge('bad', _('OpenClash IPv4 hijack → :%s (Collision!)').format(v6.oc_v4_hijack_port || '5553'))
+					]));
+				}
 				if (!v6.oc_v6_hijack_ok) {
 					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
 						badge('bad', _('OpenClash IPv6 hijack → :%s (Collision!)').format(v6.oc_v6_hijack_port || '5553'))
