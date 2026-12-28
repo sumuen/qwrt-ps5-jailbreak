@@ -328,10 +328,27 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.uci_store.write_text("".join(lines), encoding="utf-8")
 
     def run_cli(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        mock_cron_init = self.mock_bin / "init-cron"
+        if not mock_cron_init.exists():
+            mock_cron_init.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            mock_cron_init.chmod(mock_cron_init.stat().st_mode | stat.S_IXUSR)
+        mock_dnsmasq_init = self.mock_bin / "init-dnsmasq"
+        if not mock_dnsmasq_init.exists():
+            mock_dnsmasq_init.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            mock_dnsmasq_init.chmod(mock_dnsmasq_init.stat().st_mode | stat.S_IXUSR)
+
         env = os.environ.copy()
         env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
         env["PS5BLOCK_STATE_DIR"] = str(self.state_dir)
         env["PS5BLOCK_PAYLOAD_DIR"] = str(self.upload_dir)
+        env["PS5BLOCK_CRON_FILE"] = str(self.base / "crontabs" / "root")
+        env["PS5BLOCK_CRON_INIT"] = str(mock_cron_init)
+        env["PS5BLOCK_DNSMASQ_INIT"] = str(mock_dnsmasq_init)
+        env["PS5BLOCK_DNS_STATE"] = str(self.base / "ps5block.dns")
+        env["PS5BLOCK_FW4_PERSIST"] = str(self.base / "ruleset-post" / "98-ps5block.nft")
+        env["PS5BLOCK_ECM_DEFUNCT"] = str(self.base / "no-ecm-defunct")
+        env["PS5BLOCK_OPENWRT_RELEASE"] = str(self.base / "no-openwrt-release")
+        env["PS5BLOCK_NO_SYSLOG"] = "1"
         env["QUIET"] = "1"
         if extra_env:
             env.update(extra_env)
@@ -1456,13 +1473,29 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         fake_nft_ok = self.mock_bin / "nft"
         fake_nft_ok.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_nft_ok.chmod(fake_nft_ok.stat().st_mode | stat.S_IXUSR)
-        apply_fail = self.run_cli("apply", extra_env=share_env)
+        cron_log = self.base / "cron-init.log"
+        fake_cron_init = self.base / "fake-cron-init"
+        fake_cron_init.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{cron_log}'\n", encoding="utf-8")
+        fake_cron_init.chmod(fake_cron_init.stat().st_mode | stat.S_IXUSR)
+        apply_fail = self.run_cli("apply", extra_env={**share_env, "PS5BLOCK_CRON_INIT": str(fake_cron_init)})
         self.assertNotEqual(apply_fail.returncode, 0)
         err_txt = (self.state_dir / "error").read_text(encoding="utf-8")
         self.assertIn("failed to start", err_txt)
         rs_written = (self.state_dir / "ruleset.nft").read_text(encoding="utf-8")
         self.assertNotIn("redirect to :5553", rs_written)
         self.assertNotIn("redirect to :5554", rs_written)
+        self.assertTrue((self.base / "crontabs" / "root").exists())
+        self.assertIn("restart", cron_log.read_text(encoding="utf-8"))
+        # Regression guard: unprivileged cron_sync without PS5BLOCK_CRON_INIT on non-OpenWrt host must never invoke /etc/init.d/cron
+        unwritable_apply = self.run_cli(
+            "apply",
+            extra_env={
+                **share_env,
+                "PS5BLOCK_CRON_FILE": "/proc/nonexistent/ps5block-cron",
+                "PS5BLOCK_CRON_INIT": "",
+            },
+        )
+        self.assertNotEqual(unwritable_apply.returncode, 0)
         fake_dm_fail.unlink()
         fake_nft_ok.unlink()
 
@@ -2529,6 +2562,13 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         env["PS5BLOCK_UPDATE_CACHE"] = str(self.tmp_dir / "ps5block-update-cache.json")
         env["PS5BLOCK_JB_DEFAULT_ROOT"] = str(self.jb_default_root)
         env["PS5BLOCK_SHARE"] = str(REPO_ROOT / "src/usr/share/ps5block")
+        env["PS5BLOCK_CRON_FILE"] = str(self.base / "crontabs" / "root")
+        env["PS5BLOCK_CRON_INIT"] = str(self.base / "no-cron-init")
+        env["PS5BLOCK_DNSMASQ_INIT"] = str(self.base / "no-dnsmasq-init")
+        env["PS5BLOCK_DNS_STATE"] = str(self.base / "ps5block.dns")
+        env["PS5BLOCK_FW4_PERSIST"] = str(self.base / "ruleset-post" / "98-ps5block.nft")
+        env["PS5BLOCK_ECM_DEFUNCT"] = str(self.base / "no-ecm-defunct")
+        env["PS5BLOCK_NO_SYSLOG"] = "1"
         env["PS5BLOCK_SKIP_PROBE"] = "1"
         env["QUIET"] = "1"
         if extra:
@@ -3182,7 +3222,22 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         nslookup_log = self.base / "nslookup.log"
         probe_log = self.base / "probe.log"
         opkg_log = self.base / "opkg.log"
+        uci_log = self.base / "uci.log"
 
+        self.write_mock_bin(
+            "uci",
+            "#!/bin/sh\n"
+            'if [ "$1" = "-q" ]; then shift; fi\n'
+            f'echo "$*" >> "{uci_log}"\n'
+            'if [ "$1" = "get" ]; then\n'
+            f'  awk -F"|" -v k="$2" \'$1 == k {{ print $2; found=1; exit }} END {{ exit !found }}\' "{self.uci_file}"\n'
+            "  exit $?\n"
+            'elif [ "$1" = "show" ] && [ -n "$2" ]; then\n'
+            f'  awk -F"|" -v p="$2." \'index($1, p) == 1 {{ print $1 "=" $2 }}\' "{self.uci_file}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n",
+        )
         self.write_mock_bin(
             "opkg",
             "#!/bin/sh\n"
@@ -3209,12 +3264,14 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "#!/bin/sh\n"
             f'echo "$*" >> "{nft_log}"\n'
             'case "$*" in\n'
-            '  "list table inet fw4")\n'
+            '  "-t list table inet fw4")\n'
             '    cat <<\'FW4_EOF\'\n'
             "table inet fw4 {\n"
+            "\tset china_ip_route {\n"
+            "\t\ttype ipv4_addr\n"
+            "\t}\n"
             "\tset lan_ac_black_ips {\n"
             "\t\ttype ipv4_addr\n"
-            "\t\telements = { 192.168.3.110 }\n"
             "\t}\n"
             "\tchain dstnat {\n"
             "\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
@@ -3239,6 +3296,8 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "}\n"
             "FW4_EOF\n"
             "    ;;\n"
+            '  "list set inet fw4 lan_ac_black_ips")\n'
+            '    printf "set lan_ac_black_ips {\\n\\telements = { 192.168.3.110 }\\n}\\n" ;;\n'
             '  "list table inet ps5block")\n'
             '    cat <<\'NFT_EOF\'\n'
             "table inet ps5block {\n"
@@ -3351,10 +3410,16 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         self.assertEqual(d_cold["activity"], [], "cold --fast must skip conntrack activity scan")
         nft_calls_cold = nft_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(nft_calls_cold.count("list table inet ps5block"), 1)
-        self.assertEqual(nft_calls_cold.count("list table inet fw4"), 1)
-        self.assertFalse(any(c.startswith("list set inet ") for c in nft_calls_cold))
+        self.assertEqual(nft_calls_cold.count("-t list table inet fw4"), 1)
+        self.assertEqual(nft_calls_cold.count("list set inet fw4 lan_ac_black_ips"), 1)
+        self.assertFalse(any(c.startswith("list set inet ps5block ") for c in nft_calls_cold))
         self.assertFalse(any(c.startswith("list chain inet fw4 ") for c in nft_calls_cold))
         self.assertNotIn("list tables", nft_calls_cold)
+        uci_calls_cold = uci_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(uci_calls_cold.count("show ps5block"), 1)
+        self.assertEqual(uci_calls_cold.count("show openclash"), 1)
+        self.assertFalse(any(c.startswith("get ps5block.main.") for c in uci_calls_cold), uci_calls_cold)
+        self.assertFalse(any(c.startswith("get openclash.config.") for c in uci_calls_cold), uci_calls_cold)
         # Single-pass uci show dhcp discovered static PS5-Slim host too
         console_ips = {c["ip"] for c in d_cold["consoles"]}
         self.assertEqual(console_ips, {"192.168.3.110", "192.168.3.111"})
@@ -3423,8 +3488,9 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         self.assertEqual(d_warm["integrations"]["openclash"]["dns_coop"], "ok")
         nft_calls_warm = nft_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(nft_calls_warm.count("list table inet ps5block"), 1)
-        self.assertEqual(nft_calls_warm.count("list table inet fw4"), 1)
-        self.assertFalse(any(c.startswith("list set inet ") for c in nft_calls_warm))
+        self.assertEqual(nft_calls_warm.count("-t list table inet fw4"), 1)
+        self.assertEqual(nft_calls_warm.count("list set inet fw4 lan_ac_black_ips"), 1)
+        self.assertFalse(any(c.startswith("list set inet ps5block ") for c in nft_calls_warm))
         self.assertFalse(any(c.startswith("list chain inet fw4 ") for c in nft_calls_warm))
 
         # 4. Contract checks on rpcd + main.js fast first-paint hooks

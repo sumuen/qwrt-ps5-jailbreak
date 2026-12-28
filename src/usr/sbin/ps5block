@@ -16,12 +16,14 @@ SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
 OC_INIT="${PS5BLOCK_OC_INIT:-/etc/init.d/openclash}"
 OC_CONF="${PS5BLOCK_OC_CONF:-/etc/config/openclash}"
+CRON_INIT="${PS5BLOCK_CRON_INIT:-/etc/init.d/cron}"
+DNSMASQ_INIT="${PS5BLOCK_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 STATE_DIR="${PS5BLOCK_STATE_DIR:-/var/run/ps5block}"
-DNS_STATE="/etc/ps5block.dns"
-CRON_FILE="/etc/crontabs/root"
+DNS_STATE="${PS5BLOCK_DNS_STATE:-/etc/ps5block.dns}"
+CRON_FILE="${PS5BLOCK_CRON_FILE:-/etc/crontabs/root}"
 CRON_TAG="#ps5block"
-FW4_PERSIST="/usr/share/nftables.d/ruleset-post/98-ps5block.nft"
-ECM_DEFUNCT="/sys/kernel/debug/ecm/ecm_db/defunct_all"
+FW4_PERSIST="${PS5BLOCK_FW4_PERSIST:-/usr/share/nftables.d/ruleset-post/98-ps5block.nft}"
+ECM_DEFUNCT="${PS5BLOCK_ECM_DEFUNCT:-/sys/kernel/debug/ecm/ecm_db/defunct_all}"
 LEASES="${PS5BLOCK_LEASES:-/tmp/dhcp.leases}"
 ARP="${PS5BLOCK_ARP:-/proc/net/arp}"
 CONNTRACK="${PS5BLOCK_CONNTRACK:-/proc/net/nf_conntrack}"
@@ -98,10 +100,49 @@ DOH6="2606:4700:4700::1111 2606:4700:4700::1001 2606:4700:4700::1112 2606:4700:4
 
 # ----------------------------------------------------------------- helpers --
 say() { [ -n "$QUIET" ] || echo "ps5block: $*"; }
-log() { logger -t ps5block "$*" 2>/dev/null; say "$*"; }
+log() { [ "${PS5BLOCK_NO_SYSLOG:-0}" = "1" ] || logger -t ps5block "$*" 2>/dev/null; say "$*"; }
+
+# Parse `uci -q show <pkg>` lines for a single section prefix (e.g. "ps5block.main.") into key=val lines.
+uci_section_map_from_show() { # $1=uci_show_out $2=prefix
+	printf '%s\n' "$1" | awk -v pfx="$2" '
+		function unq_list(v,   q) {
+			q = "\047"
+			gsub(q "\\\\" q q, "\001", v)
+			gsub(q " " q, " ", v)
+			if (substr(v, 1, 1) == q && substr(v, length(v), 1) == q)
+				v = substr(v, 2, length(v) - 2)
+			gsub(/\001/, q, v)
+			return v
+		}
+		{
+			if (index($0, pfx) != 1) next
+			eq = index($0, "=")
+			if (eq <= length(pfx)) next
+			k = substr($0, length(pfx) + 1, eq - length(pfx) - 1)
+			if (index(k, ".") > 0) next
+			printf "%s=%s\n", k, unq_list(substr($0, eq + 1))
+		}'
+}
 
 cfg() {
 	local v
+	if [ "${_CFG_CACHE_READY:-0}" = "1" ]; then
+		case "$_CFG_MAP" in
+			*"
+$1="*)
+				v="${_CFG_MAP#*
+$1=}"
+				v="${v%%
+*}"
+				[ -n "$v" ] && printf '%s\n' "$v" || printf '%s\n' "$2"
+				return 0
+				;;
+			*)
+				printf '%s\n' "$2"
+				return 0
+				;;
+		esac
+	fi
 	v="$(uci -q get "ps5block.main.$1")"
 	[ -n "$v" ] && echo "$v" || echo "$2"
 }
@@ -344,7 +385,11 @@ manual_consoles() {
 		return 0
 	fi
 	local raw
-	raw="$(uci -q show ps5block)"
+	if [ -n "${_CACHED_PS5_SHOW+x}" ]; then
+		raw="$_CACHED_PS5_SHOW"
+	else
+		raw="$(uci -q show ps5block)"
+	fi
 	if [ -n "$raw" ]; then
 		printf '%s\n' "$raw" | awk '
 			function unq(v,   q) {
@@ -491,7 +536,7 @@ detected_repeater_macs() {
 
 # Manually configured repeater MACs (ps5block.main.repeater_mac)
 configured_repeater_macs() {
-	uci -q get ps5block.main.repeater_mac | tr ' ' '\n' | lower \
+	cfg repeater_mac "" | tr ' ' '\n' | lower \
 		| grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u
 }
 
@@ -510,8 +555,7 @@ active_repeater_macs() {
 
 lan_devices() {
 	local n st d nets
-	nets="$(uci -q get ps5block.main.lan_iface)"
-	[ -n "$nets" ] || nets="lan"
+	nets="$(cfg lan_iface lan)"
 	for n in $nets; do
 		st="$(ubus call "network.interface.$n" status 2>/dev/null)"
 		d="$(echo "$st" | jsonfilter -q -e '@.l3_device' 2>/dev/null)"
@@ -522,8 +566,7 @@ lan_devices() {
 
 lan_ipv4_addrs() {
 	local n st ip dev dev_found nets out=""
-	nets="$(uci -q get ps5block.main.lan_iface)"
-	[ -n "$nets" ] || nets="lan"
+	nets="$(cfg lan_iface lan)"
 	for n in $nets; do
 		st="$(ubus call "network.interface.$n" status 2>/dev/null)"
 		ip="$(echo "$st" | jsonfilter -q -e '@["ipv4-address"][0].address' 2>/dev/null)"
@@ -577,8 +620,7 @@ main_dns_port() {
 # Returns 1 if any managed LAN interface has RA or DHCPv6 enabled
 lan_ipv6_enabled() {
 	local nets n ra dv6
-	nets="$(uci -q get ps5block.main.lan_iface)"
-	[ -n "$nets" ] || nets="lan"
+	nets="$(cfg lan_iface lan)"
 	for n in $nets; do
 		ra="$(uci -q get "dhcp.$n.ra")"
 		dv6="$(uci -q get "dhcp.$n.dhcpv6")"
@@ -819,13 +861,24 @@ jb_pid_matches() { # $1=pid $2=cmdline_marker
 }
 
 jb_find_pid() { # $1=pidfile $2=cmdline_marker
-	local pid p
+	local pid p upids
 	if [ -f "$1" ]; then
 		pid="$(cat "$1" 2>/dev/null)"
 		if jb_pid_matches "$pid" "$2"; then
 			echo "$pid"
 			return 0
 		fi
+	fi
+	if command -v pidof >/dev/null 2>&1; then
+		upids="$(pidof uhttpd 2>/dev/null)"
+		for pid in $upids; do
+			if jb_pid_matches "$pid" "$2"; then
+				echo "$pid" > "$1" 2>/dev/null
+				echo "$pid"
+				return 0
+			fi
+		done
+		return 1
 	fi
 	for p in /proc/[0-9]*; do
 		pid="${p#/proc/}"
@@ -1075,7 +1128,9 @@ dns_sync() { # $1 = 0 to remove legacy main dnsmasq entries (1 is a cleanup no-o
 		rm -f "$DNS_STATE"
 		if [ "$changed" = "1" ]; then
 			uci commit dhcp
-			/etc/init.d/dnsmasq restart >/dev/null 2>&1
+			if [ -x "$DNSMASQ_INIT" ] && { [ -n "${PS5BLOCK_DNSMASQ_INIT:-}" ] || [ -f "$OPENWRT_RELEASE_FILE" ]; }; then
+				"$DNSMASQ_INIT" restart >/dev/null 2>&1
+			fi
 			log "cleaned legacy main dnsmasq entries (zero-pollution isolated DNS active)"
 		fi
 	fi
@@ -1194,7 +1249,26 @@ oc_running() {
 	return 1
 }
 
-oc_uci() { uci -q get "openclash.config.$1"; }
+oc_uci() {
+	local v
+	if [ "${_OC_CFG_READY:-0}" = "1" ]; then
+		case "$_OC_CFG_MAP" in
+			*"
+$1="*)
+				v="${_OC_CFG_MAP#*
+$1=}"
+				v="${v%%
+*}"
+				[ -n "$v" ] && printf '%s\n' "$v"
+				return 0
+				;;
+			*)
+				return 0
+				;;
+		esac
+	fi
+	uci -q get "openclash.config.$1"
+}
 
 oc_nft_set_elems() {
 	nft list set inet fw4 "$1" 2>/dev/null | sed -n '/elements/,/}/p' \
@@ -1310,10 +1384,8 @@ ssr_installed() { [ -x /etc/init.d/shadowsocksr ]; }
 
 ssr_running() {
 	pidof ssr-redir >/dev/null 2>&1 && return 0
-	local gs
-	gs="$(uci -q get shadowsocksr.@global[0].global_server)"
-	[ -n "$gs" ] && [ "$gs" != "nil" ] || return 1
-	nft list tables 2>/dev/null | grep -qiE '^table .* ss_spec$' && return 0
+	nft -t list table ip ss_spec >/dev/null 2>&1 && return 0
+	nft -t list table inet ss_spec >/dev/null 2>&1 && return 0
 	return 1
 }
 
@@ -1344,7 +1416,7 @@ nft_set() { # name type "elements"
 # optional: DNS servers the console is forced onto (instead of the router's
 # dnsmasq). One per line, validated IPv4/IPv6. Empty = router.
 dns_servers() {
-	uci -q get ps5block.main.dns_server | tr ' ' '\n' | awk 'NF' | while read -r s; do
+	cfg dns_server "" | tr ' ' '\n' | awk 'NF' | while read -r s; do
 		echo "$s" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && { echo "$s"; continue; }
 		echo "$s" | grep -qE '^[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}$' && echo "$s"
 	done
@@ -2074,13 +2146,19 @@ cron_sync() { # $1 = 1 install, 0 remove
 		if [ "$i" -ge 60 ]; then want="$((i % 60)) */$(( i / 60 > 23 ? 23 : i / 60 )) * * *"; else want="*/$i * * * *"; fi
 		want="$want /usr/sbin/ps5block refresh >/dev/null 2>&1 $CRON_TAG"
 	fi
-	[ -f "$CRON_FILE" ] || { [ -n "$want" ] || return 0; mkdir -p "${CRON_FILE%/*}"; touch "$CRON_FILE"; }
-	cur="$(grep -F "$CRON_TAG" "$CRON_FILE")"
+	if [ ! -f "$CRON_FILE" ]; then
+		[ -n "$want" ] || return 0
+		mkdir -p "${CRON_FILE%/*}" 2>/dev/null && touch "$CRON_FILE" 2>/dev/null || return 1
+	fi
+	cur="$(grep -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null)"
 	[ "$cur" = "$want" ] && return 0
-	{ grep -vF "$CRON_TAG" "$CRON_FILE"; [ -n "$want" ] && echo "$want"; } > "$CRON_FILE.ps5block"
-	mv "$CRON_FILE.ps5block" "$CRON_FILE"
-	[ -n "$want" ] && /etc/init.d/cron enable >/dev/null 2>&1
-	/etc/init.d/cron restart >/dev/null 2>&1
+	{ grep -vF "$CRON_TAG" "$CRON_FILE" 2>/dev/null; [ -n "$want" ] && echo "$want"; } > "$CRON_FILE.ps5block" 2>/dev/null || { rm -f "$CRON_FILE.ps5block" 2>/dev/null; return 1; }
+	mv "$CRON_FILE.ps5block" "$CRON_FILE" 2>/dev/null || { rm -f "$CRON_FILE.ps5block" 2>/dev/null; return 1; }
+	# Never invoke desktop SysV/systemd wrappers (e.g. Ubuntu /etc/init.d/cron -> systemctl -> Polkit prompt)
+	if [ -x "$CRON_INIT" ] && { [ -n "${PS5BLOCK_CRON_INIT:-}" ] || [ -f "$OPENWRT_RELEASE_FILE" ]; }; then
+		[ -n "$want" ] && "$CRON_INIT" enable >/dev/null 2>&1
+		"$CRON_INIT" restart >/dev/null 2>&1
+	fi
 }
 
 # ------------------------------------------------------------ apply / stop --
@@ -3111,6 +3189,30 @@ status_json() { # [--fast|--force]
 		--force) fast_mode=0 ;;
 		*)       [ "${PS5BLOCK_FAST_STATUS:-0}" = "1" ] && fast_mode=1 ;;
 	esac
+	# Pre-populate in-process UCI + client memoization caches once in dependency order
+	unset _CFG_CACHE_READY _CFG_MAP _CACHED_PS5_SHOW _OC_CFG_READY _OC_CFG_MAP
+	unset _CACHED_DHCP_STATIC _CACHED_KNOWN_CLIENTS _CACHED_DETECT_CONSOLES _CACHED_MANUAL_CONSOLES _CACHED_MAC_IP_MAP
+	_CACHED_PS5_SHOW="$(uci -q show ps5block)"
+	case "$_CACHED_PS5_SHOW" in
+		*ps5block.main.*)
+			_CFG_MAP="
+$(uci_section_map_from_show "$_CACHED_PS5_SHOW" "ps5block.main.")
+"
+			_CFG_CACHE_READY=1
+			;;
+	esac
+	if oc_installed; then
+		local _oc_show
+		_oc_show="$(uci -q show openclash)"
+		case "$_oc_show" in
+			*openclash.config.*)
+				_OC_CFG_MAP="
+$(uci_section_map_from_show "$_oc_show" "openclash.config.")
+"
+				_OC_CFG_READY=1
+				;;
+		esac
+	fi
 	mode="$(cfg mode ip)"; enabled="$(cfg enabled 0)"
 	if nft_tbl="$(nft list table inet "$TABLE" 2>/dev/null)"; then
 		applied=1
@@ -3119,8 +3221,6 @@ status_json() { # [--fast|--force]
 		nft_tbl=""
 	fi
 
-	# Pre-populate in-process memoization caches once in dependency order
-	unset _CACHED_DHCP_STATIC _CACHED_KNOWN_CLIENTS _CACHED_DETECT_CONSOLES _CACHED_MANUAL_CONSOLES _CACHED_MAC_IP_MAP
 	_CACHED_DHCP_STATIC="$(dhcp_static_hosts)"
 	_CACHED_KNOWN_CLIENTS="$(known_clients)"
 	_CACHED_DETECT_CONSOLES="$(detect_consoles)"
@@ -3320,10 +3420,16 @@ status_json() { # [--fast|--force]
 		case "$oc_en_mode" in *fake-ip*) oc_is_fakeip=1 ;; esac
 
 		if [ "$oc_run" = "1" ]; then
-			local fw4_tbl="" oc_fw4_parsed="" _fk _frest
-			fw4_tbl="$(nft list table inet fw4 2>/dev/null)"
+			local fw4_tbl="" fw4_terse=0 oc_fw4_parsed="" _fk _frest
+			# Terse (-t) skips huge OpenClash china_ip_route sets (~16 KB vs ~139 KB on QWRT)
+			fw4_tbl="$(nft -t list table inet fw4 2>/dev/null)"
 			if [ -n "$fw4_tbl" ]; then
-				oc_fw4_parsed="$(oc_parse_fw4_dump "$fw4_tbl" "$oc_lan_ac")"
+				fw4_terse=1
+			else
+				fw4_tbl="$(nft list table inet fw4 2>/dev/null)"
+			fi
+			if [ -n "$fw4_tbl" ]; then
+				oc_fw4_parsed="$(oc_parse_fw4_dump "$fw4_tbl" "$([ "$fw4_terse" = "1" ] && echo "" || echo "$oc_lan_ac")")"
 				while IFS='|' read -r _fk _frest; do
 					case "$_fk" in
 						H)
@@ -3348,8 +3454,15 @@ status_json() { # [--fast|--force]
 				done <<EOF
 $oc_fw4_parsed
 EOF
-				[ -n "$oc_black_ips_nft" ] && oc_black_ips_nft=" $oc_black_ips_nft"
-				[ -n "$oc_white_ips_nft" ] && oc_white_ips_nft=" $oc_white_ips_nft"
+				if [ "$fw4_terse" = "1" ]; then
+					case "$oc_lan_ac" in
+						0) oc_black_ips_nft=" $(oc_nft_set_elems lan_ac_black_ips | tr '\n' ' ') " ;;
+						1) oc_white_ips_nft=" $(oc_nft_set_elems lan_ac_white_ips | tr '\n' ' ') " ;;
+					esac
+				else
+					[ -n "$oc_black_ips_nft" ] && oc_black_ips_nft=" $oc_black_ips_nft"
+					[ -n "$oc_white_ips_nft" ] && oc_white_ips_nft=" $oc_white_ips_nft"
+				fi
 			else
 				oc_ch_dstnat="$(nft list chain inet fw4 dstnat 2>/dev/null)"
 				oc_ch_v4="$(nft list chain inet fw4 openclash 2>/dev/null)"
@@ -3848,7 +3961,8 @@ EOF
 	local ssr_inst=0 ssr_run=0 ssr_m="" ssr_proxied="" wip
 	local oc_bypassed="" oc_proxied="" oc_uci_only="" oc_dns_coop="disabled" oc_health="not_installed"
 	local primary_lan lan_ra_st lan_dv6_st lan_v6_on=0 oc_v4_hijack_ok=1 oc_v6_hijack_ok=1 ipv6_overall="off"
-	primary_lan="$(uci -q get ps5block.main.lan_iface | awk '{print $1}')"
+	primary_lan="$(cfg lan_iface lan)"
+	primary_lan="${primary_lan%% *}"
 	[ -n "$primary_lan" ] || primary_lan="lan"
 	lan_ra_st="$(uci -q get "dhcp.$primary_lan.ra")"
 	lan_dv6_st="$(uci -q get "dhcp.$primary_lan.dhcpv6")"
@@ -4072,6 +4186,7 @@ EOF
 	fi
 	json_close_array
 
+	unset _CFG_CACHE_READY _CFG_MAP _CACHED_PS5_SHOW _OC_CFG_READY _OC_CFG_MAP
 	unset _CACHED_DHCP_STATIC _CACHED_KNOWN_CLIENTS _CACHED_DETECT_CONSOLES _CACHED_MANUAL_CONSOLES _CACHED_MAC_IP_MAP
 	json_dump
 }
