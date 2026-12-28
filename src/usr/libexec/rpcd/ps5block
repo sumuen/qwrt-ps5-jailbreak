@@ -10,12 +10,27 @@ ok() { json_init; json_add_int result "${1:-0}"; [ -n "$2" ] && json_add_string 
 
 case "$1" in
 list)
-	echo '{ "status": {}, "diag_report": {}, "update_check": { "force": true }, "update_start": {}, "update_status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "lan_only": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" }, "pldmgr_ensure_ftp": { "target": "str", "mode": "str" }, "extra_send": { "target": "str", "extra": "str" } }'
+	echo '{ "status": { "fast": true, "force": true }, "diag_report": {}, "update_check": { "force": true }, "update_start": {}, "update_status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "lan_only": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" }, "pldmgr_ensure_ftp": { "target": "str", "mode": "str" }, "extra_send": { "target": "str", "extra": "str" } }'
 	;;
 call)
 	case "$2" in
 	status)
-		/usr/sbin/ps5block status-json
+		read -r input
+		fast=0; force=0
+		if [ -n "$input" ]; then
+			json_load "$input"
+			json_get_var fast fast
+			json_get_var force force
+		fi
+		case "$force" in
+			1|true) /usr/sbin/ps5block status-json --force ;;
+			*)
+				case "$fast" in
+					1|true) /usr/sbin/ps5block status-json --fast ;;
+					*)      /usr/sbin/ps5block status-json ;;
+				esac
+				;;
+		esac
 		;;
 	diag_report)
 		/usr/sbin/ps5block diag-report-json

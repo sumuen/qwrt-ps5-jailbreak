@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.4": (
+        "大幅优化 LuCI 首页秒开性能：首屏采用非阻塞快速快照 + 60 秒实测缓存，渲染后异步无感刷新实时端口与 DNS 自检；后端合并为单次 nft 读表、单遍纯 Shell 计数器聚合、并发 DNS 自检、客户端/证书/安装包档位缓存，彻底消除 ~150 次重复子进程开销。",
+        "Major LuCI first-paint speedup: non-blocking fast snapshot with 60s probe/DNS cache plus immediate post-render background live refresh; backend consolidated to single nft table dump, zero-fork shell counter aggregation, parallel DNS self-checks, and client/TLS/package-tier memoization.",
+    ),
     "2.3.3": (
         "三层正交 DNS 架构减法重构（双栈 :5553 隔离解析、零污染主 dnsmasq、智能上游自动适配 OpenClash/AdGuardHome/SmartDNS/MosDNS/Nikki、mode=ip 独立纯更新 IPv6 :5554 盾、@upd6 移出共享 CDN 去误伤、一键纯局域网断外网模式）与 LuCI 网络诊断页重设计。",
         "Three-layer orthogonal DNS refactor (dual-stack :5553 sinkhole, zero main dnsmasq pollution, smart upstream auto-detection for OpenClash/AdGuardHome/SmartDNS/MosDNS/Nikki, isolated :5554 update-only IPv6 guard, pure-update @upd6 without shared CDN collateral, one-click LAN-only mode) and redesigned LuCI Diagnostics page.",

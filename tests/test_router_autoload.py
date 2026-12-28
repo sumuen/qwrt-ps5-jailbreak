@@ -345,7 +345,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.3.3")
+        self.assertEqual(ver_proc.stdout.strip(), "2.3.4")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -3147,6 +3147,297 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_status_json_fast_mode_caching_and_single_nft_dump(self) -> None:
+        arp_file = self.base / "arp"
+        arp_file.write_text(
+            "IP address HW type Flags HW address Mask Device\n"
+            "192.168.3.110 0x1 0x2 B4:1F:4D:AA:BB:CC * br-lan\n",
+            encoding="utf-8",
+        )
+        leases_file = self.base / "leases"
+        leases_file.write_text(
+            "1798490000 b4:1f:4d:aa:bb:cc 192.168.3.110 PS5-LivingRoom *\n",
+            encoding="utf-8",
+        )
+        conntrack_file = self.base / "nf_conntrack"
+        conntrack_file.write_text(
+            "ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.3.99 dst=1.1.1.1 sport=51000 dport=443 packets=5 bytes=300 src=1.1.1.1 dst=192.168.3.99 sport=443 dport=51000 packets=4 bytes=400 [ASSURED]\n"
+            "ipv4     2 udp      17 29 src=192.168.3.110 dst=8.8.8.8 sport=53000 dport=53 packets=3 bytes=210 src=192.168.3.1 dst=192.168.3.110 sport=5553 dport=53000 packets=3 bytes=240 [ASSURED]\n",
+            encoding="utf-8",
+        )
+        oc_conf = self.base / "openclash"
+        oc_conf.write_text("# mock\n", encoding="utf-8")
+        opkg_info_dir = self.base / "opkg-info"
+        opkg_info_dir.mkdir()
+        (opkg_info_dir / "luci-app-ps5block.control").write_text(
+            "Package: luci-app-ps5block\nVersion: 2.3.4-r1\n", encoding="utf-8"
+        )
+
+        # Alive PID files for isolated :5553 sinkhole and :5554 IPv6 guard
+        (self.state_dir / "dnsmasq.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        (self.state_dir / "dnsmasq-v6guard.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        nft_log = self.base / "nft.log"
+        nslookup_log = self.base / "nslookup.log"
+        probe_log = self.base / "probe.log"
+        opkg_log = self.base / "opkg.log"
+
+        self.write_mock_bin(
+            "opkg",
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{opkg_log}"\n'
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "pidof",
+            "#!/bin/sh\n"
+            'if [ "$1" = "clash_meta" ]; then echo 4242; exit 0; fi\n'
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "ubus",
+            "#!/bin/sh\n"
+            'if [ "$1" = "call" ] && [ "$2" = "network.interface.lan" ]; then\n'
+            '  printf \'{"l3_device":"br-lan","ipv4-address":[{"address":"192.168.3.1","mask":24}]}\\n\'\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "nft",
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{nft_log}"\n'
+            'case "$*" in\n'
+            '  "list table inet fw4")\n'
+            '    cat <<\'FW4_EOF\'\n'
+            "table inet fw4 {\n"
+            "\tset lan_ac_black_ips {\n"
+            "\t\ttype ipv4_addr\n"
+            "\t\telements = { 192.168.3.110 }\n"
+            "\t}\n"
+            "\tchain dstnat {\n"
+            "\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
+            "\t\tiifname vmap {\n"
+            '\t\t\t"br-lan" : jump dstnat_lan\n'
+            "\t\t}\n"
+            '\t\tmeta nfproto ipv4 udp dport 53 counter packets 20 bytes 1600 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '\t\tip6 nexthdr udp udp dport 53 counter packets 10 bytes 800 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            "\t}\n"
+            "\tchain openclash {\n"
+            "\t\tip saddr @lan_ac_black_ips counter packets 42 bytes 3000 return\n"
+            "\t}\n"
+            "\tchain openclash_v6 {\n"
+            "\t\ttype nat hook prerouting priority dstnat; policy accept;\n"
+            "\t}\n"
+            "\tchain openclash_mangle {\n"
+            "\t\tip saddr @lan_ac_black_ips counter packets 17 bytes 1200 return\n"
+            "\t}\n"
+            "\tchain openclash_mangle_v6 {\n"
+            "\t\ttype filter hook prerouting priority mangle; policy accept;\n"
+            "\t}\n"
+            "}\n"
+            "FW4_EOF\n"
+            "    ;;\n"
+            '  "list table inet ps5block")\n'
+            '    cat <<\'NFT_EOF\'\n'
+            "table inet ps5block {\n"
+            "\tset doh4 {\n"
+            "\t\ttype ipv4_addr\n"
+            "\t\telements = { 1.1.1.1,\n"
+            "\t\t\t     8.8.8.8 }\n"
+            "\t}\n"
+            "\tset doh6 {\n"
+            "\t\ttype ipv6_addr\n"
+            "\t\telements = { 2606:4700:4700::1111 }\n"
+            "\t}\n"
+            "\tset upd4 {\n"
+            "\t\ttype ipv4_addr\n"
+            "\t\telements = { 203.0.113.9, 198.51.100.7 }\n"
+            "\t}\n"
+            "\tset upd6 {\n"
+            "\t\ttype ipv6_addr\n"
+            "\t\telements = { 2600:1408::1, 2600:1408::2,\n"
+            "\t\t\t     2600:1408::3 }\n"
+            "\t}\n"
+            "\tchain dns_redirect {\n"
+            '\t\tiifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 counter packets 12 bytes 960 redirect to :5553 comment "force_dns"\n'
+            '\t\tiifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 7 bytes 560 redirect to :5554 comment "force_dns_v6_lan"\n'
+            "\t}\n"
+            "\tchain block {\n"
+            '\t\tiifname @lan_if ip daddr @upd4 counter packets 3 bytes 180 drop comment "l3_v4"\n'
+            '\t\tiifname @lan_if ip6 daddr @upd6 counter packets 4 bytes 320 drop comment "l3_v6_lan"\n'
+            '\t\tiifname @lan_if ip daddr @doh4 counter packets 2 bytes 120 drop comment "doh4"\n'
+            "\t}\n"
+            "\tchain forward_guard {\n"
+            '\t\tiifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 1 bytes 80 drop comment "force_dns_v6_lan_leak"\n'
+            "\t}\n"
+            "}\n"
+            "NFT_EOF\n"
+            "    ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n",
+        )
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{nslookup_log}"\n'
+            'if [ "$1" = "--help" ]; then printf "BusyBox v1.33.2\\nUsage: nslookup HOST [SERVER]\\n"; exit 0; fi\n'
+            'printf "Server:\\t192.168.3.1\\nAddress:\\t192.168.3.1:5553\\n\\n** server can\\047t find dus01.ps5.update.playstation.net: NXDOMAIN\\n"\n'
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "ping",
+            "#!/bin/sh\n"
+            f'echo "ping $*" >> "{probe_log}"\n'
+            "exit 0\n",
+        )
+        self.write_mock_bin(
+            "curl",
+            "#!/bin/sh\n"
+            f'echo "curl $*" >> "{probe_log}"\n'
+            'printf "200"\n'
+            "exit 0\n",
+        )
+        self.write_mock_bin(
+            "nc",
+            "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then printf "BusyBox v1.33.2\\nUsage: nc [-w SEC]\\n"; exit 0; fi\n'
+            f'echo "nc $*" >> "{probe_log}"\n'
+            "exit 0\n",
+        )
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.block_doh": "1",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.blocklist": "all",
+            "ps5block.main.jb_host_enabled": "0",
+            "dhcp.@dnsmasq[0].port": "53",
+            "dhcp.lan.ra": "server",
+            "dhcp.lan.dhcpv6": "server",
+            "dhcp.@host[0]": "host",
+            "dhcp.@host[0].ip": "'192.168.3.111'",
+            "dhcp.@host[0].mac": "'00:D9:D1:11:22:33'",
+            "dhcp.@host[0].name": "'PS5-Slim'",
+            "openclash.config.en_mode": "redir-host",
+            "openclash.config.proxy_mode": "rule",
+            "openclash.config.enable_redirect_dns": "2",
+            "openclash.config.ipv6_enable": "1",
+            "openclash.config.lan_ac_mode": "0",
+        })
+        env = {
+            "PS5BLOCK_ARP": str(arp_file),
+            "PS5BLOCK_LEASES": str(leases_file),
+            "PS5BLOCK_CONNTRACK": str(conntrack_file),
+            "PS5BLOCK_OC_CONF": str(oc_conf),
+            "PS5BLOCK_OC_INIT": str(oc_conf),
+            "PS5BLOCK_OPKG_INFO_DIR": str(opkg_info_dir),
+            "PS5BLOCK_SKIP_PROBE": "0",
+        }
+
+        # 1. Cold --fast: zero probe/nslookup/opkg/conntrack/list-chain forks, single ps5block + single fw4 dump
+        r_cold = self.run_ps5block("status-json", "--fast", extra_env=env)
+        self.assertEqual(r_cold.returncode, 0, r_cold.stderr)
+        d_cold = json.loads(r_cold.stdout)
+        self.assertTrue(d_cold["fast"])
+        self.assertEqual(d_cold["tier"], "standard")
+        self.assertFalse(opkg_log.exists(), "pkg_tier_detect should use .control stat without forking opkg")
+        self.assertFalse(probe_log.exists(), "cold --fast must not run live ping/curl/nc probes")
+        self.assertFalse(nslookup_log.exists(), "cold --fast must not run nslookup")
+        self.assertEqual(d_cold["activity"], [], "cold --fast must skip conntrack activity scan")
+        nft_calls_cold = nft_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(nft_calls_cold.count("list table inet ps5block"), 1)
+        self.assertEqual(nft_calls_cold.count("list table inet fw4"), 1)
+        self.assertFalse(any(c.startswith("list set inet ") for c in nft_calls_cold))
+        self.assertFalse(any(c.startswith("list chain inet fw4 ") for c in nft_calls_cold))
+        self.assertNotIn("list tables", nft_calls_cold)
+        # Single-pass uci show dhcp discovered static PS5-Slim host too
+        console_ips = {c["ip"] for c in d_cold["consoles"]}
+        self.assertEqual(console_ips, {"192.168.3.110", "192.168.3.111"})
+        # Single-pass fw4 table dump parsed chains, vmap-followed dstnat hijack, and black_ips set
+        oc_cold = d_cold["integrations"]["openclash"]
+        self.assertTrue(oc_cold["chain_v4"] and oc_cold["chain_v6"] and oc_cold["chain_udp"] and oc_cold["chain_udp6"])
+        self.assertEqual(oc_cold["bypass_tcp_packets"], 42)
+        self.assertEqual(oc_cold["bypass_udp_packets"], 17)
+        self.assertEqual(oc_cold["bypassed_consoles"], ["192.168.3.110"])
+        self.assertEqual(oc_cold["dns_hijack_v4_port"], "53")
+        self.assertEqual(oc_cold["dns_hijack_v6_port"], "53")
+        self.assertEqual(d_cold["layers"]["doh"]["v4"], 2)
+        self.assertEqual(d_cold["layers"]["doh"]["v6"], 1)
+        self.assertEqual(d_cold["layers"]["l3"]["v4"], 2)
+        self.assertEqual(d_cold["layers"]["l3"]["v6"], 3)
+        self.assertEqual(d_cold["layers"]["force_dns"]["packets"], 19)
+        self.assertEqual(d_cold["layers"]["l3"]["packets"], 7)
+        self.assertEqual(d_cold["probed_at"], 0)
+        self.assertEqual(d_cold["consoles"][0]["jb_state"], "unknown")
+        self.assertEqual(d_cold["ipv6_check"]["overall"], "checking")
+        self.assertEqual(d_cold["ipv6_check"]["aaaa_test"], "skipped")
+        self.assertEqual(oc_cold["dns_coop"], "checking")
+        self.assertEqual(oc_cold["health"], "ok")
+        self.assertNotIn("openclash_dns_bypass", d_cold["warnings"])
+
+        # 2. Full status-json: runs live parallel probes + parallel nslookup (<=1 --help) + bulk-read conntrack
+        nft_log.unlink()
+        r_full = self.run_ps5block("status-json", extra_env=env)
+        self.assertEqual(r_full.returncode, 0, r_full.stderr)
+        d_full = json.loads(r_full.stdout)
+        self.assertFalse(d_full["fast"])
+        self.assertGreater(d_full["probed_at"], 0)
+        self.assertEqual(d_full["consoles"][0]["jb_state"], "jailbroken")
+        self.assertTrue(d_full["consoles"][0]["pldmgr_open"])
+        self.assertTrue(d_full["consoles"][0]["elfldr_open"])
+        self.assertEqual(len(d_full["activity"]), 1)
+        self.assertEqual(d_full["activity"][0]["src"], "192.168.3.110")
+        self.assertTrue(d_full["activity"][0]["redirected"])
+        self.assertEqual(d_full["layers"]["dns"]["test"], "blocked")
+        self.assertEqual(d_full["layers"]["dns"]["aaaa_test"], "blocked")
+        self.assertEqual(d_full["layers"]["dns"]["game_test"], "blocked")
+        self.assertEqual(d_full["ipv6_check"]["overall"], "ok")
+        self.assertEqual(d_full["ipv6_check"]["aaaa_test"], "blocked")
+        self.assertEqual(d_full["integrations"]["openclash"]["dns_coop"], "ok")
+        ns_lines = nslookup_log.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(ns_lines.count("--help"), 1, f"nslookup --help should run at most once: {ns_lines}")
+        self.assertTrue((self.state_dir / "probe.cache").exists())
+        self.assertTrue((self.state_dir / "dns-test.cache").exists())
+
+        # 3. Warm --fast: hits both 60s caches with zero probe/nslookup forks and shows live-cached badges
+        nft_log.unlink()
+        nslookup_log.unlink()
+        probe_log.unlink()
+        r_warm = self.run_ps5block("status-json", "--fast", extra_env=env)
+        self.assertEqual(r_warm.returncode, 0, r_warm.stderr)
+        d_warm = json.loads(r_warm.stdout)
+        self.assertTrue(d_warm["fast"])
+        self.assertFalse(probe_log.exists(), "warm --fast must serve cached probes without probing")
+        self.assertFalse(nslookup_log.exists(), "warm --fast must serve cached DNS checks without nslookup")
+        self.assertEqual(d_warm["activity"], [])
+        self.assertEqual(d_warm["probed_at"], d_full["probed_at"])
+        self.assertEqual(d_warm["consoles"][0]["jb_state"], "jailbroken")
+        self.assertTrue(d_warm["consoles"][0]["pldmgr_open"])
+        self.assertEqual(d_warm["ipv6_check"]["overall"], "ok")
+        self.assertEqual(d_warm["ipv6_check"]["aaaa_test"], "blocked")
+        self.assertEqual(d_warm["integrations"]["openclash"]["dns_coop"], "ok")
+        nft_calls_warm = nft_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(nft_calls_warm.count("list table inet ps5block"), 1)
+        self.assertEqual(nft_calls_warm.count("list table inet fw4"), 1)
+        self.assertFalse(any(c.startswith("list set inet ") for c in nft_calls_warm))
+        self.assertFalse(any(c.startswith("list chain inet fw4 ") for c in nft_calls_warm))
+
+        # 4. Contract checks on rpcd + main.js fast first-paint hooks
+        rpcd_src = (REPO_ROOT / "src/usr/libexec/rpcd/ps5block").read_text(encoding="utf-8")
+        self.assertIn('"status": { "fast": true, "force": true }', rpcd_src)
+        self.assertIn("status-json --fast", rpcd_src)
+        self.assertIn("status-json --force", rpcd_src)
+        main_js = (REPO_ROOT / "src/www/luci-static/resources/view/ps5block/main.js").read_text(encoding="utf-8")
+        self.assertIn("params: [ 'fast', 'force' ]", main_js)
+        self.assertIn("callStatus(true, false)", main_js)
+        self.assertIn("v6.overall === 'checking'", main_js)
+        self.assertIn("oc.dns_coop === 'checking'", main_js)
+
 
 
 if __name__ == "__main__":

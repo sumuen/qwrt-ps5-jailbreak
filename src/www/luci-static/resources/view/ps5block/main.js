@@ -8,7 +8,7 @@
 'require dom';
 'require tools.widgets as widgets';
 
-var callStatus = rpc.declare({ object: 'ps5block', method: 'status', expect: { '': {} } });
+var callStatus = rpc.declare({ object: 'ps5block', method: 'status', params: [ 'fast', 'force' ], expect: { '': {} } });
 var callApply = rpc.declare({ object: 'ps5block', method: 'apply', expect: { '': {} } });
 var callRefresh = rpc.declare({ object: 'ps5block', method: 'refresh', expect: { '': {} } });
 var callFlushOffload = rpc.declare({ object: 'ps5block', method: 'flush_offload', expect: { '': {} } });
@@ -204,10 +204,10 @@ function consoleJbState(c) {
 	return c.online ? 'not_jailbroken' : 'offline';
 }
 
-function jbStateBadge(state) {
+function jbStateBadge(state, isFast) {
 	if (state === 'jailbroken') return badge('ok', _('Jailbroken · Ready'));
 	if (state === 'not_jailbroken') return badge('warn', _('Online · Not jailbroken'));
-	if (state === 'unknown') return badge('off', _('Unchecked'));
+	if (state === 'unknown') return isFast ? badge('info', _('Checking…')) : badge('off', _('Unchecked'));
 	return badge('off', _('Offline'));
 }
 
@@ -402,7 +402,7 @@ return view.extend({
 		} catch (e) {}
 
 		return Promise.all([
-			callStatus().catch(function(e) { return { _error: String(e) }; }),
+			callStatus(true, false).catch(function(e) { return { _error: String(e) }; }),
 			uci.load('ps5block')
 		]);
 	},
@@ -1004,7 +1004,7 @@ return view.extend({
 			else if (waitingCount > 0)
 				pills.push(pill('warn', _('PS5 status'), _('%d online (not jailbroken)').format(waitingCount)));
 			else if (unknownCount === consoles.length)
-				pills.push(pill('off', _('PS5 status'), _('Unchecked')));
+				pills.push(pill(st.fast ? 'info' : 'off', _('PS5 status'), st.fast ? _('Checking…') : _('Unchecked')));
 			else
 				pills.push(pill('off', _('PS5 status'), _('Offline')));
 		}
@@ -1155,7 +1155,7 @@ return view.extend({
 				if (showRepeater && c.via_repeater)
 					metaItems.push(badge('info', _('Via repeater')));
 
-				var probeItems = [ jbStateBadge(jbState) ];
+				var probeItems = [ jbStateBadge(jbState, !!st.fast) ];
 				if (jbState === 'jailbroken') {
 					probeItems.push(portChip('pldmgr :' + pldmgrPort, !!c.pldmgr_open, _('Payload Manager HTTP API')));
 					probeItems.push(portChip('elfldr :' + payloadPort, !!c.elfldr_open, _('ELF Payload Loader TCP port')));
@@ -1234,14 +1234,16 @@ return view.extend({
 		if (st.ipv6_check) {
 			var v6 = st.ipv6_check;
 			var v6OverallBadge = v6.overall === 'ok' ? badge('ok', _('Protected'))
+				: (v6.overall === 'checking' ? badge('info', _('Checking…'))
 				: (v6.overall === 'ipv4_only' ? badge('info', _('IPv4 only'))
 				: (v6.overall === 'bad' ? badge('bad', _('Leak risk'))
-				: (v6.overall === 'warn' ? badge('warn', _('Needs attention')) : badge('off', _('Off')))));
+				: (v6.overall === 'warn' ? badge('warn', _('Needs attention')) : badge('off', _('Off'))))));
 
 			var aaaaBadge = v6.aaaa_test === 'blocked' ? badge('ok', _('NXDOMAIN'))
 				: (v6.aaaa_test === 'resolves' ? badge('bad', _('Resolves AAAA!'))
 				: (v6.aaaa_test === 'nodata' ? badge('bad', _('Not NXDOMAIN!'))
-				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed')) : badge('off', _('Skipped')))));
+				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed'))
+				: (st.fast ? badge('info', _('Checking…')) : badge('off', _('Skipped'))))));
 
 			var v6RuleLabels = {
 				redirect_lan: _('LAN IPv6 → :5554 update-only guard (zero non-PS5 impact)'),
@@ -1416,7 +1418,7 @@ return view.extend({
 			if (!found) return [];
 			var js = consoleJbState(found);
 			var nodes = [
-				jbStateBadge(js),
+				jbStateBadge(js, !!st.fast),
 				portChip('pldmgr :' + pldmgrPort, !!found.pldmgr_open, _('Payload Manager HTTP API')),
 				portChip('elfldr :' + port, !!found.elfldr_open, _('ELF Payload Loader TCP port'))
 			];
@@ -1775,7 +1777,7 @@ return view.extend({
 				'click': ui.createHandlerFn(this, function() {
 					return callApply().then(function() {
 						ui.addNotification(null, E('p', _('Rules re-applied.')), 'info');
-						return self.updateStatus();
+						return self.updateStatus(true);
 					});
 				})
 			}, _('Re-apply rules')),
@@ -1795,7 +1797,7 @@ return view.extend({
 							ui.addNotification(null, E('p', _('Certificate regeneration failed: %s').format(res.error || res.result)), 'danger');
 						else
 							ui.addNotification(null, E('p', _('Self-signed TLS certificate regenerated.')), 'info');
-						return self.updateStatus();
+						return self.updateStatus(true);
 					});
 				})
 			}, _('Regenerate TLS cert'))
@@ -1807,7 +1809,7 @@ return view.extend({
 					var next = !lanOnlyL.enabled;
 					return callLanOnly(next).then(function() {
 						ui.addNotification(null, E('p', next ? _('Pure LAN mode enabled: PS5 WAN traffic cut.') : _('Pure LAN mode disabled: PS5 WAN access restored.')), 'info');
-						return self.updateStatus();
+						return self.updateStatus(true);
 					});
 				})
 			}, lanOnlyL.enabled ? _('Disable Pure LAN Mode') : _('Enable Pure LAN Mode')));
@@ -1827,7 +1829,7 @@ return view.extend({
 				'click': ui.createHandlerFn(this, function() {
 					return callFlushOffload().then(function() {
 						ui.addNotification(null, E('p', _('QCA ECM hardware-offloaded connections flushed.')), 'info');
-						return self.updateStatus();
+						return self.updateStatus(true);
 					});
 				})
 			}, _('Flush hardware offload')));
@@ -1919,7 +1921,7 @@ return view.extend({
 		]));
 
 		/* ---- 3. Three-Layer Orthogonal Update Protection ---- */
-		var dnsTest = { blocked: badge('ok', _('System update blocked')), resolves: badge('bad', _('System update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.test] || '';
+		var dnsTest = { blocked: badge('ok', _('System update blocked')), resolves: badge('bad', _('System update resolves!')), error: badge('warn', _('Test failed')), skipped: st.fast ? badge('info', _('Checking…')) : '' }[dnsL.test] || '';
 		var aaaaTest = { blocked: badge('ok', _('AAAA NXDOMAIN')), resolves: badge('bad', _('Resolves AAAA!')), nodata: badge('bad', _('Not NXDOMAIN!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.aaaa_test] || '';
 		var gameTest = { blocked: badge('ok', _('Game update blocked')), resolves: badge('bad', _('Game update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[dnsL.game_test] || '';
 		var dnsDetails = [];
@@ -2006,9 +2008,10 @@ return view.extend({
 					]
 				));
 				var dnsCoopBadge = oc.dns_coop === 'ok' ? badge('ok', _('Cooperating'))
+					: (oc.dns_coop === 'checking' ? badge('info', _('Checking…'))
 					: (oc.dns_coop === 'port_collision' ? badge('bad', _('Port :5553 collision!'))
 					: (oc.dns_coop === 'bypass_risk' ? badge('bad', _('Bypass risk'))
-					: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed')))));
+					: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed'))))));
 				var ocV4PortLabel = oc.dns_hijack_v4_port ? (':' + oc.dns_hijack_v4_port) : '-';
 				var ocV6PortLabel = oc.dns_hijack_v6_port ? (':' + oc.dns_hijack_v6_port) : '-';
 				ocRows.push(statusRow(
@@ -2065,7 +2068,7 @@ return view.extend({
 		]);
 		if (!activity.length) {
 			at.appendChild(E('tr', { 'class': 'tr placeholder' }, E('td', { 'class': 'td', 'colspan': 6 },
-				E('em', {}, _('No active external connections or interception records right now.')))));
+				E('em', {}, st.fast ? _('Checking…') : _('No active external connections or interception records right now.')))));
 		} else {
 			activity.forEach(function(a) {
 				var stBadge = a.redirected ? badge('ok', _('DNS → %s').format(a.reply_src))
@@ -2119,7 +2122,12 @@ return view.extend({
 
 	updateStatus: function(forceRefresh) {
 		var self = this;
-		return callStatus().then(function(st) {
+		if (!forceRefresh && self._statusInFlight)
+			return self._statusInFlight;
+		var seq = (self._statusSeq || 0) + 1;
+		self._statusSeq = seq;
+		var p = callStatus(false, !!forceRefresh).then(function(st) {
+			if (seq !== self._statusSeq) return st;
 			self.lastStatus = st;
 			var h = document.getElementById('ps5jb-hero');
 			if (h) dom.content(h, self.renderHero(st));
@@ -2132,7 +2140,14 @@ return view.extend({
 			if (pl && !editingPayload) dom.content(pl, self.renderPayloadLive(st));
 			var dg = document.getElementById('ps5jb-diag-live');
 			if (dg) dom.content(dg, self.renderDiagnosticsLive(st));
+			return st;
 		});
+		var cleanup = function() {
+			if (self._statusInFlight === p) self._statusInFlight = null;
+		};
+		p.then(cleanup, cleanup);
+		self._statusInFlight = p;
+		return p;
 	},
 
 	render: function(data) {
@@ -2371,7 +2386,10 @@ return view.extend({
 		});
 
 		return m.render().then(function(mapEl) {
-			poll.add(function() { return self.updateStatus(); }, 10);
+			poll.add(function() { return self.updateStatus(false); }, 10);
+
+			/* Non-blocking post-render live probe + DNS refresh so first paint never stalls on offline consoles. */
+			setTimeout(function() { self.updateStatus(false).catch(function() {}); }, 50);
 
 			/* Non-blocking post-render hooks: resume active update progress and optionally run 24h cached update check. */
 			setTimeout(function() {

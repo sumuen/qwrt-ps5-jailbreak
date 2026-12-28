@@ -870,6 +870,7 @@ NEW_ZH = {
     "Pure LAN mode (cut PS5 internet)": "纯局域网模式（切断 PS5 外网）",
     "Optional (off by default). Cuts PS5 IPv4 WAN (and direct PS5 IPv6 WAN) at prerouting -155 ahead of OpenClash/PassWall/Nikki while keeping router jailbreak host and LAN PC access (FTP / Payload) working. Behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain guarded by :5554 + @upd6.":
         "可选（默认关闭）。在 prerouting -155（早于 OpenClash/PassWall/Nikki）直接切断 PS5 的 IPv4 与直连 IPv6 外网，保留路由器离线越狱页与局域网电脑（FTP/推载荷）通信；无线中继改 MAC 场景下切断 IPv4 外网，IPv6 更新仍由 :5554 + @upd6 兜底。",
+    "Checking…": "检测中…",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

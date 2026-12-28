@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.3"
+VERSION="2.3.4"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
@@ -34,6 +34,11 @@ DNS_FWD_PID="$STATE_DIR/dnsmasq.pid"
 DNS_V6_GUARD_PORT=5554
 DNS_V6_GUARD_CONF="$STATE_DIR/dnsmasq-v6guard.conf"
 DNS_V6_GUARD_PID="$STATE_DIR/dnsmasq-v6guard.pid"
+PROBE_CACHE_FILE="$STATE_DIR/probe.cache"
+DNS_TEST_CACHE_FILE="$STATE_DIR/dns-test.cache"
+JB_CERT_CACHE_FILE="$STATE_DIR/jb-cert.cache"
+STATUS_CACHE_TTL="${PS5BLOCK_STATUS_CACHE_TTL:-60}"
+NSLOOKUP_PORT_STYLE=""
 
 # Local transparent jailbreak host (Phase 1: ElNino 14.00-14.42 + Relapse <=13.60)
 JB_DOMAINS="manuals.playstation.net support.playstation.com www.playstation.com relapse.home.arpa ena.net.playstation.net"
@@ -184,6 +189,65 @@ flush_offload() {
 # Static DHCP host bindings from /etc/config/dhcp
 # prints: mac ip name
 dhcp_static_hosts() {
+	if [ -n "${_CACHED_DHCP_STATIC+x}" ]; then
+		[ -n "$_CACHED_DHCP_STATIC" ] && printf '%s\n' "$_CACHED_DHCP_STATIC"
+		return 0
+	fi
+	local raw
+	raw="$(uci -q show dhcp)"
+	if [ -n "$raw" ]; then
+		printf '%s\n' "$raw" | awk '
+			function unq(v,   q) {
+				q = "\047"
+				if (substr(v, 1, 1) == q && substr(v, length(v), 1) == q) {
+					v = substr(v, 2, length(v) - 2)
+					gsub(q "\\\\" q q, q, v)
+				}
+				return v
+			}
+			function is_ip4(s,   a, i) {
+				if (split(s, a, ".") != 4) return 0
+				for (i = 1; i <= 4; i++) {
+					if (a[i] !~ /^[0-9]+$/ || a[i] + 0 < 0 || a[i] + 0 > 255) return 0
+				}
+				return 1
+			}
+			{
+				eq = index($0, "=")
+				if (eq <= 1) next
+				k = substr($0, 1, eq - 1); v = substr($0, eq + 1)
+				if (k ~ /^dhcp\.[^.]+$/ && (v == "host" || v == "\047host\047")) {
+					sec = substr(k, 6)
+					if (!(sec in seen)) { seen[sec] = 1; ord[++n] = sec }
+					is_host[sec] = 1
+					next
+				}
+				if (k ~ /^dhcp\.[^.]+\.(ip|mac|name)$/) {
+					rest = substr(k, 6)
+					dot = index(rest, ".")
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					if (sec ~ /^@host\[[0-9]+\]$/) is_host[sec] = 1
+					if (!(sec in seen)) { seen[sec] = 1; ord[++n] = sec }
+					if (opt == "ip") ip[sec] = unq(v)
+					else if (opt == "mac") { gsub(/\047/, "", v); mac[sec] = tolower(v) }
+					else if (opt == "name") nm[sec] = unq(v)
+				}
+			}
+			END {
+				for (i = 1; i <= n; i++) {
+					s = ord[i]
+					if (!is_host[s] || !is_ip4(ip[s]) || mac[s] == "") continue
+					m = split(mac[s], ma, /[[:space:]]+/)
+					for (j = 1; j <= m; j++) {
+						if (ma[j] ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) {
+							printf "%s %s %s\n", ma[j], ip[s], (nm[s] != "" ? nm[s] : "*")
+						}
+					}
+				}
+			}'
+		return 0
+	fi
 	local i=0 ip macs m name
 	while uci -q get "dhcp.@host[$i]" >/dev/null 2>&1; do
 		ip="$(uci -q get "dhcp.@host[$i].ip")"
@@ -201,6 +265,10 @@ dhcp_static_hosts() {
 # Known LAN clients keyed by IP (repeater-safe: devices sharing one repeater ARP MAC stay distinct).
 # prints: mac ip hostname online(0|1) arp_mac shared_arp(0|1)
 known_clients() {
+	if [ -n "${_CACHED_KNOWN_CLIENTS+x}" ]; then
+		[ -n "$_CACHED_KNOWN_CLIENTS" ] && printf '%s\n' "$_CACHED_KNOWN_CLIENTS"
+		return 0
+	fi
 	{
 		[ -f "$ARP" ] && awk 'NR > 1 && $3 == "0x2" { print "A", $1, tolower($4) }' "$ARP"
 		[ -f "$LEASES" ] && awk 'NF >= 4 { print "L", tolower($2), $3, $4 }' "$LEASES"
@@ -247,6 +315,10 @@ known_clients() {
 
 # prints: mac ip hostname how(oui|hostname) online(0|1) arp_mac shared_arp(0|1)
 detect_consoles() {
+	if [ -n "${_CACHED_DETECT_CONSOLES+x}" ]; then
+		[ -n "$_CACHED_DETECT_CONSOLES" ] && printf '%s\n' "$_CACHED_DETECT_CONSOLES"
+		return 0
+	fi
 	known_clients | awk -v ouif="$OUI_FILE" '
 		BEGIN { while ((getline l < ouif) > 0) { sub(/[ \t#].*/, "", l); if (l != "") oui[tolower(l)] = 1 } }
 		{
@@ -267,6 +339,65 @@ is_console() { # mac [hostname]
 
 # prints pipe-delimited: mac|ip|enabled|name   (manual "console" sections)
 manual_consoles() {
+	if [ -n "${_CACHED_MANUAL_CONSOLES+x}" ]; then
+		[ -n "$_CACHED_MANUAL_CONSOLES" ] && printf '%s\n' "$_CACHED_MANUAL_CONSOLES"
+		return 0
+	fi
+	local raw
+	raw="$(uci -q show ps5block)"
+	if [ -n "$raw" ]; then
+		printf '%s\n' "$raw" | awk '
+			function unq(v,   q) {
+				q = "\047"
+				if (substr(v, 1, 1) == q && substr(v, length(v), 1) == q) {
+					v = substr(v, 2, length(v) - 2)
+					gsub(q "\\\\" q q, q, v)
+				}
+				return v
+			}
+			function is_ip4(s,   a, i) {
+				if (split(s, a, ".") != 4) return 0
+				for (i = 1; i <= 4; i++) {
+					if (a[i] !~ /^[0-9]+$/ || a[i] + 0 < 0 || a[i] + 0 > 255) return 0
+				}
+				return 1
+			}
+			{
+				eq = index($0, "=")
+				if (eq <= 1) next
+				k = substr($0, 1, eq - 1); v = substr($0, eq + 1)
+				if (k ~ /^ps5block\.[^.]+$/ && (v == "console" || v == "\047console\047")) {
+					sec = substr(k, 10)
+					if (!(sec in seen)) { seen[sec] = 1; ord[++n] = sec }
+					is_con[sec] = 1
+					next
+				}
+				if (k ~ /^ps5block\.[^.]+\.(mac|ip|enabled|name)$/) {
+					rest = substr(k, 10)
+					dot = index(rest, ".")
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					if (sec ~ /^@console\[[0-9]+\]$/) is_con[sec] = 1
+					if (!(sec in seen)) { seen[sec] = 1; ord[++n] = sec }
+					if (opt == "mac") mac[sec] = tolower(unq(v))
+					else if (opt == "ip") ip[sec] = unq(v)
+					else if (opt == "enabled") en[sec] = unq(v)
+					else if (opt == "name") nm[sec] = unq(v)
+				}
+			}
+			END {
+				for (i = 1; i <= n; i++) {
+					s = ord[i]
+					if (!is_con[s]) continue
+					m = (mac[s] ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/ ? mac[s] : "-")
+					p = (is_ip4(ip[s]) ? ip[s] : "-")
+					if (m != "-" || p != "-") {
+						printf "%s|%s|%s|%s\n", m, p, (en[s] != "" ? en[s] : "1"), nm[s]
+					}
+				}
+			}'
+		return 0
+	fi
 	local i=0 mac ip en name
 	while uci -q get "ps5block.@console[$i]" >/dev/null 2>&1; do
 		mac="$(uci -q get "ps5block.@console[$i].mac" | lower)"
@@ -284,6 +415,10 @@ manual_consoles() {
 
 # MAC -> IP lookup map from DHCP leases, static hosts, and non-shared ARP entries
 mac_ip_map() {
+	if [ -n "${_CACHED_MAC_IP_MAP+x}" ]; then
+		[ -n "$_CACHED_MAC_IP_MAP" ] && printf '%s\n' "$_CACHED_MAC_IP_MAP"
+		return 0
+	fi
 	{
 		[ -f "$LEASES" ] && awk 'NF >= 3 { print "L", tolower($2), $3 }' "$LEASES"
 		dhcp_static_hosts | awk 'NF >= 2 { print "S", tolower($1), $2 }'
@@ -740,6 +875,37 @@ jb_cert_valid() { # $1=lan_ip
 	return 0
 }
 
+# Cached TLS cert validity + expiry lookup for status_json() to avoid 3 openssl forks per poll
+# prints: <0|1>|<expiry>
+jb_cert_status_cached() { # $1=lan_ip
+	local lan_ip="$1" sha="" now c_ts c_sha c_ip c_ok c_exp ok=0 exp=""
+	if [ ! -s "$JB_CERT_FILE" ]; then
+		printf '0|\n'
+		return 0
+	fi
+	sha="$(sha256sum "$JB_CERT_FILE" 2>/dev/null | awk '{print $1}')"
+	now="$(date +%s)"
+	if [ -n "$sha" ] && [ -r "$JB_CERT_CACHE_FILE" ]; then
+		IFS='|' read -r c_ts c_sha c_ip c_ok c_exp < "$JB_CERT_CACHE_FILE" 2>/dev/null || true
+		case "$c_ts" in ''|*[!0-9]*) c_ts=0 ;; esac
+		if [ "$c_sha" = "$sha" ] && [ "$c_ip" = "$lan_ip" ] && [ "$((now - c_ts))" -ge 0 ] && [ "$((now - c_ts))" -lt 3600 ]; then
+			printf '%s|%s\n' "${c_ok:-0}" "$c_exp"
+			return 0
+		fi
+	fi
+	if jb_cert_valid "$lan_ip"; then
+		ok=1
+		exp="$(jb_cert_expiry)"
+	else
+		exp="$(jb_cert_expiry)"
+	fi
+	if [ -n "$sha" ] && [ -d "$STATE_DIR" ]; then
+		printf '%s|%s|%s|%s|%s\n' "$now" "$sha" "$lan_ip" "$ok" "$exp" > "$JB_CERT_CACHE_FILE.tmp.$$" 2>/dev/null \
+			&& mv -f "$JB_CERT_CACHE_FILE.tmp.$$" "$JB_CERT_CACHE_FILE" 2>/dev/null || rm -f "$JB_CERT_CACHE_FILE.tmp.$$"
+	fi
+	printf '%s|%s\n' "$ok" "$exp"
+}
+
 jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
 	local force="${1:-0}" lan_ip="${2:-$(lan_primary_ip)}" san d
 	if [ "$force" != "1" ] && jb_cert_valid "$lan_ip"; then
@@ -764,6 +930,7 @@ jb_ensure_cert() { # $1=force(0|1) $2=lan_ip
 		chmod 644 "$JB_CERT_FILE.tmp"
 		mv "$JB_KEY_FILE.tmp" "$JB_KEY_FILE"
 		mv "$JB_CERT_FILE.tmp" "$JB_CERT_FILE"
+		rm -f "$JB_CERT_CACHE_FILE"
 		log "jb-host TLS cert generated (SAN: $san)"
 		return 0
 	fi
@@ -928,10 +1095,22 @@ dns_entry_present() {
 	return 1
 }
 
+# Detect nslookup port-flag dialect once per process (OpenWrt BusyBox nslookup_lede uses -p, BIND/upstream uses -port=)
+nslookup_detect_port_style() {
+	[ -n "$NSLOOKUP_PORT_STYLE" ] && return 0
+	local help_out
+	help_out="$(nslookup --help </dev/null 2>&1)"
+	if printf '%s\n' "$help_out" | grep -qi 'busybox' && ! printf '%s\n' "$help_out" | grep -q -- '-type'; then
+		NSLOOKUP_PORT_STYLE="short_p"
+	else
+		NSLOOKUP_PORT_STYLE="long_port"
+	fi
+}
+
 # Execute local nslookup against srv (default 127.0.0.1) handling OpenWrt/QWRT BusyBox (-p PORT, -q=AAAA),
 # upstream BusyBox (-port=PORT, -q=AAAA), and BIND (-port=PORT, -q=AAAA).
 nslookup_local() { # host port [qtype] [server_ip=127.0.0.1]
-	local host="$1" mp="${2:-53}" qtype="$3" srv="${4:-127.0.0.1}" help_out="" use_short_p=0 out=""
+	local host="$1" mp="${2:-53}" qtype="$3" srv="${4:-127.0.0.1}" out=""
 	if [ "$mp" = "53" ]; then
 		if [ -n "$qtype" ]; then
 			nslookup "-q=$qtype" "$host" "$srv" </dev/null 2>&1
@@ -940,12 +1119,8 @@ nslookup_local() { # host port [qtype] [server_ip=127.0.0.1]
 		fi
 		return
 	fi
-	# OpenWrt/QWRT BusyBox nslookup_lede prints BusyBox help without "-type" and expects "-p PORT"
-	help_out="$(nslookup --help </dev/null 2>&1)"
-	if printf '%s\n' "$help_out" | grep -qi 'busybox' && ! printf '%s\n' "$help_out" | grep -q -- '-type'; then
-		use_short_p=1
-	fi
-	if [ "$use_short_p" = "1" ]; then
+	nslookup_detect_port_style
+	if [ "$NSLOOKUP_PORT_STYLE" = "short_p" ]; then
 		if [ -n "$qtype" ]; then
 			nslookup -p "$mp" "-q=$qtype" "$host" "$srv" </dev/null 2>&1
 		else
@@ -1026,6 +1201,65 @@ oc_nft_set_elems() {
 		| tr ',{}=' '\n\n\n\n' | awk '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 ~ /^[0-9a-fA-F:.\/]+$/) print tolower($0) }'
 }
 
+# Single-pass parser over `nft list table inet fw4` (replaces 6 separate nft calls on QWRT/OpenWrt).
+# Emits: H|<v4|v6|m4|m6>, P|tcp=<n>, P|udp=<n>, B|<ip>, W|<ip>, D|<dstnat OpenClash DNS Hijack line>
+oc_parse_fw4_dump() { # $1=fw4_table_dump $2=oc_lan_ac
+	printf '%s\n' "$1" | awk -v ac="$2" '
+		BEGIN { in_c = ""; depth = 0; in_s = ""; in_e = 0; tcp = 0; udp = 0 }
+		in_c == "" && in_s == "" && $1 == "chain" && ($2 == "dstnat" || $2 == "openclash" || $2 == "openclash_v6" || $2 == "openclash_mangle" || $2 == "openclash_mangle_v6") && $3 == "{" {
+			in_c = $2; depth = 1
+			if (in_c == "openclash") print "H|v4"
+			else if (in_c == "openclash_v6") print "H|v6"
+			else if (in_c == "openclash_mangle") print "H|m4"
+			else if (in_c == "openclash_mangle_v6") print "H|m6"
+			next
+		}
+		in_c != "" {
+			if (in_c == "dstnat" && /OpenClash DNS Hijack/) print "D|" $0
+			else if (in_c == "openclash" && /@lan_ac_black_ips/ && match($0, /packets [0-9]+/)) tcp += substr($0, RSTART + 8, RLENGTH - 8)
+			else if (in_c == "openclash_mangle" && /@lan_ac_black_ips/ && match($0, /packets [0-9]+/)) udp += substr($0, RSTART + 8, RLENGTH - 8)
+			line = $0
+			gsub(/comment "[^"]*"/, "", line)
+			gsub(/[^{}]/, "", line)
+			for (i = 1; i <= length(line); i++) {
+				ch = substr(line, i, 1)
+				if (ch == "{") depth++
+				else if (ch == "}") depth--
+			}
+			if (depth <= 0) in_c = ""
+			next
+		}
+		in_s == "" && $1 == "set" && ((ac == "0" && $2 == "lan_ac_black_ips") || (ac == "1" && $2 == "lan_ac_white_ips")) && $3 == "{" {
+			in_s = $2; in_e = 0; next
+		}
+		in_s != "" && in_e {
+			s = $0; sub(/\}.*/, "", s)
+			n = split(s, a, ",")
+			for (i = 1; i <= n; i++) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+				if (a[i] ~ /^[0-9a-fA-F:.\/]+$/) print (in_s == "lan_ac_black_ips" ? "B|" : "W|") tolower(a[i])
+			}
+			if ($0 ~ /\}/) in_e = 0
+			next
+		}
+		in_s != "" && /elements[[:space:]]*=/ {
+			s = $0; sub(/.*elements[[:space:]]*=[[:space:]]*\{/, "", s)
+			if ($0 !~ /\}/) in_e = 1
+			sub(/\}.*/, "", s)
+			n = split(s, a, ",")
+			for (i = 1; i <= n; i++) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+				if (a[i] ~ /^[0-9a-fA-F:.\/]+$/) print (in_s == "lan_ac_black_ips" ? "B|" : "W|") tolower(a[i])
+			}
+			next
+		}
+		in_s != "" && /^[[:space:]]*\}[[:space:]]*$/ { in_s = ""; in_e = 0; next }
+		END {
+			print "P|tcp=" tcp
+			print "P|udp=" udp
+		}'
+}
+
 oc_chain_pkt_sum() { # $1=chain_text $2=awk_pattern
 	echo "$1" | awk -v pat="$2" '
 		$0 ~ pat {
@@ -1075,8 +1309,11 @@ oc_dnsmasq_forwards_to() { # $1=dns_port
 ssr_installed() { [ -x /etc/init.d/shadowsocksr ]; }
 
 ssr_running() {
-	nft list tables 2>/dev/null | grep -qiE '^table .* ss_spec$' && return 0
 	pidof ssr-redir >/dev/null 2>&1 && return 0
+	local gs
+	gs="$(uci -q get shadowsocksr.@global[0].global_server)"
+	[ -n "$gs" ] && [ "$gs" != "nil" ] || return 1
+	nft list tables 2>/dev/null | grep -qiE '^table .* ss_spec$' && return 0
 	return 1
 }
 
@@ -1583,8 +1820,8 @@ persist_ruleset() {
 	} > "$FW4_PERSIST.tmp" && mv "$FW4_PERSIST.tmp" "$FW4_PERSIST"
 }
 
-nft_counters() { # prints: comment packets
-	nft list table inet "$TABLE" 2>/dev/null | awk '
+nft_counters_from_dump() { # $1=nft_table_dump -> prints: comment packets
+	printf '%s\n' "$1" | awk '
 		/comment "/ {
 			c = $0; sub(/.*comment "/, "", c); sub(/".*/, "", c)
 			p = 0; if (match($0, /packets [0-9]+/)) p = substr($0, RSTART + 8, RLENGTH - 8)
@@ -1592,9 +1829,49 @@ nft_counters() { # prints: comment packets
 		}'
 }
 
+nft_counters() { # prints: comment packets
+	nft_counters_from_dump "$(nft list table inet "$TABLE" 2>/dev/null)"
+}
+
 set_count() {
 	nft list set inet "$TABLE" "$1" 2>/dev/null | sed -n '/elements/,/}/p' \
 		| tr ',{}=' '\n\n\n\n' | grep -cE '^[[:space:]]*[0-9a-fA-F:.]+[[:space:]]*$'
+}
+
+# Parse element counts for doh4/doh6/upd4/upd6 in a single awk pass over one nft table dump.
+# Prints: "<doh4> <doh6> <upd4> <upd6> <has_doh4> <has_doh6> <has_upd4> <has_upd6>"
+table_set_counts_from_dump() { # $1=nft_table_dump
+	printf '%s\n' "$1" | awk '
+		$1 == "set" && ($2 == "doh4" || $2 == "doh6" || $2 == "upd4" || $2 == "upd6") && $3 == "{" {
+			cur = $2; has[cur] = 1; in_e = 0; next
+		}
+		cur != "" && in_e {
+			s = $0; sub(/\}.*/, "", s)
+			n = split(s, a, ",")
+			for (i = 1; i <= n; i++) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+				if (a[i] ~ /^[0-9a-fA-F:.]+$/) cnt[cur]++
+			}
+			if ($0 ~ /\}/) in_e = 0
+			next
+		}
+		cur != "" && /elements[[:space:]]*=/ {
+			s = $0; sub(/.*elements[[:space:]]*=[[:space:]]*\{/, "", s)
+			if ($0 !~ /\}/) in_e = 1
+			sub(/\}.*/, "", s)
+			n = split(s, a, ",")
+			for (i = 1; i <= n; i++) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+				if (a[i] ~ /^[0-9a-fA-F:.]+$/) cnt[cur]++
+			}
+			next
+		}
+		cur != "" && /^[[:space:]]*\}[[:space:]]*$/ { cur = ""; in_e = 0; next }
+		END {
+			printf "%d %d %d %d %d %d %d %d\n", \
+				cnt["doh4"]+0, cnt["doh6"]+0, cnt["upd4"]+0, cnt["upd6"]+0, \
+				has["doh4"]+0, has["doh6"]+0, has["upd4"]+0, has["upd6"]+0
+		}'
 }
 
 # ---------------------------------------------------------------- refresh --
@@ -1810,7 +2087,7 @@ cron_sync() { # $1 = 1 install, 0 remove
 do_apply() {
 	local mode dns_err=""
 	mkdir -p "$STATE_DIR"
-	rm -f "$STATE_DIR/error"
+	rm -f "$STATE_DIR/error" "$DNS_TEST_CACHE_FILE"
 	if [ "$(cfg enabled 0)" != "1" ]; then
 		do_teardown
 		return 0
@@ -1875,7 +2152,7 @@ do_stop() { # runtime only: remove nft table, persistence file, isolated DNS for
 	jb_host_stop
 	dns_forwarder_stop
 	dns_v6_guard_stop
-	rm -f "$FW4_PERSIST" "$FW4_PERSIST.tmp"
+	rm -f "$FW4_PERSIST" "$FW4_PERSIST.tmp" "$DNS_TEST_CACHE_FILE" "$PROBE_CACHE_FILE" "$JB_CERT_CACHE_FILE"
 	table_exists && nft delete table inet "$TABLE"
 	return 0
 }
@@ -2675,11 +2952,18 @@ extra_send_json() { # <mac|ip> <rp_activate|rp_pin|elnino_app|syslang|ftpsrv>
 # Parse active conntrack entries for watched console IPv4s (top 20)
 # prints: proto|src|dst|dport|reply_src|redirected|blocked_ip|packets|bytes|ttl|state
 console_activity() {
-	local watch_ips="$1" upd4
+	local watch_ips="$1" upd4 pats="" wip
 	[ -r "$CONNTRACK" ] || return 0
 	[ -n "$watch_ips" ] || return 0
+	for wip in $watch_ips; do
+		[ -n "$wip" ] || continue
+		pats="${pats:+$pats
+}src=$wip"
+	done
+	[ -n "$pats" ] || return 0
 	upd4="$(cat "$STATE_DIR/upd4" 2>/dev/null | tr -d ' ')"
-	awk -v wips="$watch_ips" -v u4="$upd4" '
+	# Bulk-read procfs seq_file via cat + C fixed-string pre-filter (5-20x faster than BusyBox awk direct read)
+	cat "$CONNTRACK" 2>/dev/null | grep -F "$pats" | awk -v wips="$watch_ips" -v u4="$upd4" '
 	BEGIN {
 		n = split(wips, a, " ")
 		for (i = 1; i <= n; i++) if (a[i] != "") watch[a[i]] = 1
@@ -2718,17 +3002,173 @@ console_activity() {
 		if (st == "") st = "-"
 		printf "%d|%010d|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%s\n", \
 			redir, opkts, proto, osrc, odst, odport, (rsrc == "" ? "-" : rsrc), redir, isblk, opkts, rbytes, ttl, st
-	}' "$CONNTRACK" | sort -r | head -n 20 | cut -d'|' -f3-
+	}' | sort -r | head -n 20 | cut -d'|' -f3-
+}
+
+# Atomic cache helpers for fast first-paint LuCI loads (status-json --fast).
+# Default status-json (no --fast) always runs live probes & DNS checks and refreshes caches.
+probe_cache_write() { # $1=ts $2=norm_ips $3=rows
+	local ts="$1" ips="$2" rows="$3" tmp
+	[ -n "$ips" ] || return 0
+	mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+	tmp="$PROBE_CACHE_FILE.tmp.$$"
+	{
+		printf '%s|%s\n' "$ts" "$ips"
+		[ -n "$rows" ] && printf '%s\n' "$rows"
+	} > "$tmp" 2>/dev/null && mv -f "$tmp" "$PROBE_CACHE_FILE" 2>/dev/null || rm -f "$tmp"
+}
+
+probe_cache_load() { # $1=norm_ips -> sets _PC_TS and _PC_ROWS, returns 0 on fresh hit
+	local want_ips="$1" hdr c_ts c_ips now age line rows="" ttl="$STATUS_CACHE_TTL"
+	_PC_TS=0; _PC_ROWS=""
+	case "$ttl" in ''|*[!0-9]*) ttl=60 ;; esac
+	[ "$ttl" -gt 0 ] || return 1
+	[ -n "$want_ips" ] || return 1
+	[ -r "$PROBE_CACHE_FILE" ] || return 1
+	now="$(date +%s)"
+	{
+		IFS= read -r hdr || return 1
+		c_ts="${hdr%%|*}"
+		c_ips="${hdr#*|}"
+		case "$c_ts" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$c_ips" = "$want_ips" ] || return 1
+		age=$((now - c_ts))
+		[ "$age" -ge 0 ] && [ "$age" -le "$ttl" ] || return 1
+		_PC_TS="$c_ts"
+		while IFS= read -r line; do
+			[ -n "$line" ] || continue
+			rows="${rows:+$rows
+}$line"
+		done
+		_PC_ROWS="$rows"
+	} < "$PROBE_CACHE_FILE"
+	return 0
+}
+
+dns_tests_cache_load() { # $1=cache_key -> sets _DC_SYS _DC_SYS_AAAA _DC_V6_AAAA _DC_GAME
+	local want_key="$1" c_ts c_key c_sys c_sa c_v6a c_game now age ttl="$STATUS_CACHE_TTL"
+	_DC_SYS="skipped"; _DC_SYS_AAAA="skipped"; _DC_V6_AAAA="skipped"; _DC_GAME="skipped"
+	case "$ttl" in ''|*[!0-9]*) ttl=60 ;; esac
+	[ "$ttl" -gt 0 ] || return 1
+	[ -r "$DNS_TEST_CACHE_FILE" ] || return 1
+	IFS='|' read -r c_ts c_key c_sys c_sa c_v6a c_game < "$DNS_TEST_CACHE_FILE" 2>/dev/null || return 1
+	case "$c_ts" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$c_key" = "$want_key" ] || return 1
+	now="$(date +%s)"
+	age=$((now - c_ts))
+	[ "$age" -ge 0 ] && [ "$age" -le "$ttl" ] || return 1
+	_DC_SYS="${c_sys:-skipped}"
+	_DC_SYS_AAAA="${c_sa:-skipped}"
+	_DC_V6_AAAA="${c_v6a:-skipped}"
+	_DC_GAME="${c_game:-skipped}"
+	return 0
+}
+
+dns_tests_run_parallel() { # $1=bl $2=dns_ip $3=dns_port $4=v6_ip $5=v6_port $6=cache_key $7=out_file
+	local bl="$1" dip="$2" dp="$3" v6ip="$4" v6p="$5" ckey="$6" out="$7"
+	local ddir="$STATE_DIR/dnstest.$$" r_sys="skipped" r_sa="skipped" r_v6a="skipped" r_game="skipped"
+	local now tmp
+	mkdir -p "$ddir" 2>/dev/null || return 0
+	if [ "$dp" != "53" ] || [ "$v6p" != "53" ]; then
+		nslookup_detect_port_style
+	fi
+	( dns_test_host "$TEST_HOST" "$dp" "$dip" > "$ddir/sys" ) &
+	( dns_test_host_aaaa "$TEST_HOST" "$dp" "$dip" > "$ddir/sa" ) &
+	if [ "$v6p" != "$dp" ] || [ "$v6ip" != "$dip" ]; then
+		( dns_test_host_aaaa "$TEST_HOST" "$v6p" "$v6ip" > "$ddir/v6a" ) &
+	fi
+	if [ "$bl" = "all" ]; then
+		( dns_test_host "$GAME_TEST_HOST" "$dp" "$dip" > "$ddir/game" ) &
+	fi
+	wait
+	[ -r "$ddir/sys" ] && read -r r_sys < "$ddir/sys" || true
+	[ -r "$ddir/sa" ] && read -r r_sa < "$ddir/sa" || true
+	if [ "$v6p" != "$dp" ] || [ "$v6ip" != "$dip" ]; then
+		[ -r "$ddir/v6a" ] && read -r r_v6a < "$ddir/v6a" || true
+	else
+		r_v6a="$r_sa"
+	fi
+	if [ "$bl" = "all" ]; then
+		[ -r "$ddir/game" ] && read -r r_game < "$ddir/game" || true
+	fi
+	rm -rf "$ddir"
+	printf '%s|%s|%s|%s\n' "${r_sys:-error}" "${r_sa:-error}" "${r_v6a:-error}" "${r_game:-skipped}" > "$out" 2>/dev/null || true
+	if [ "$r_sys" != "error" ] && [ "$r_v6a" != "error" ]; then
+		now="$(date +%s)"
+		tmp="$DNS_TEST_CACHE_FILE.tmp.$$"
+		printf '%s|%s|%s|%s|%s|%s\n' "$now" "$ckey" "$r_sys" "$r_sa" "$r_v6a" "$r_game" > "$tmp" 2>/dev/null \
+			&& mv -f "$tmp" "$DNS_TEST_CACHE_FILE" 2>/dev/null || rm -f "$tmp"
+	fi
 }
 
 # ------------------------------------------------------------------ status --
-status_json() {
-	local mode enabled applied m4 m6 tmp_det tmp_man tmp_clients tmp_map act_m act_i
+status_json() { # [--fast|--force]
+	local fast_mode=0 mode enabled applied nft_tbl=""
+	local doh4_cnt=0 doh6_cnt=0 m4=0 m6=0 has_doh4=0 has_doh6=0 has_upd4=0 has_upd6=0
+	local tmp_det tmp_man tmp_clients tmp_map act_m act_i
+	case "$1" in
+		--fast)  fast_mode=1 ;;
+		--force) fast_mode=0 ;;
+		*)       [ "${PS5BLOCK_FAST_STATUS:-0}" = "1" ] && fast_mode=1 ;;
+	esac
 	mode="$(cfg mode ip)"; enabled="$(cfg enabled 0)"
-	applied=0; table_exists && applied=1
+	if nft_tbl="$(nft list table inet "$TABLE" 2>/dev/null)"; then
+		applied=1
+	else
+		applied=0
+		nft_tbl=""
+	fi
+
+	# Pre-populate in-process memoization caches once in dependency order
+	unset _CACHED_DHCP_STATIC _CACHED_KNOWN_CLIENTS _CACHED_DETECT_CONSOLES _CACHED_MANUAL_CONSOLES _CACHED_MAC_IP_MAP
+	_CACHED_DHCP_STATIC="$(dhcp_static_hosts)"
+	_CACHED_KNOWN_CLIENTS="$(known_clients)"
+	_CACHED_DETECT_CONSOLES="$(detect_consoles)"
+	_CACHED_MANUAL_CONSOLES="$(manual_consoles)"
+	_CACHED_MAC_IP_MAP="$(mac_ip_map)"
+
+	tmp_clients="$_CACHED_KNOWN_CLIENTS"
+	tmp_det="$_CACHED_DETECT_CONSOLES"
+	tmp_man="$_CACHED_MANUAL_CONSOLES"
+	tmp_map="$_CACHED_MAC_IP_MAP"
+	act_m=" $(active_macs | tr '\n' ' ') "
+	act_i=" $(active_ips | tr '\n' ' ') "
+
+	local dns_block_en force_dns_en dot_en doh_en l3_en dns_bl
+	dns_block_en="$(layer dns_block)"
+	force_dns_en="$(layer force_dns)"
+	dot_en="$(layer block_dot)"
+	doh_en="$(layer block_doh)"
+	l3_en="$(layer l3_block)"
+	dns_bl="$(cfg blocklist all)"
+
+	local main_dp up_tgt sm lan_only_en v6_guard_run=0 main_clean=0
+	local jb_en jb_lip jb_dr=0
+	main_dp="$(main_dns_port)"
+	up_tgt="$(upstream_dns_target)"
+	sm="$(strict_mode)"
+	lan_only_en="$(lan_only_mode)"
+	dns_v6_guard_running && v6_guard_run=1
+	main_dns_clean && main_clean=1
+	jb_en="$(jb_enabled)"
+	jb_lip="$(lan_primary_ip)"
+	[ -f "$DNS_FWD_PID" ] && kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null && jb_dr=1
+
+	local dns_probe_ip="127.0.0.1" dns_probe_port="$main_dp" v6_probe_ip v6_probe_port dns_cache_key
+	if [ "$jb_dr" = "1" ] && [ -n "$jb_lip" ]; then
+		dns_probe_port="$DNS_FWD_PORT"
+		dns_probe_ip="$jb_lip"
+	fi
+	v6_probe_port="$dns_probe_port"; v6_probe_ip="$dns_probe_ip"
+	if [ "$mode" = "ip" ] && [ "$v6_guard_run" = "1" ] && [ -n "$jb_lip" ]; then
+		v6_probe_port="$DNS_V6_GUARD_PORT"
+		v6_probe_ip="$jb_lip"
+	fi
+	dns_cache_key="${dns_bl}:${dns_probe_ip}:${dns_probe_port}:${v6_probe_ip}:${v6_probe_port}"
 
 	json_init
 	json_add_string version "$VERSION"
+	json_add_boolean fast "$fast_mode"
 	json_add_string tier "$(pkg_tier_detect)"
 	json_add_string pkg_manager "$(pkg_manager_detect)"
 	json_add_boolean enabled "$enabled"
@@ -2740,13 +3180,6 @@ status_json() {
 	json_add_boolean applied "$applied"
 	json_add_boolean persisted "$([ -s "$FW4_PERSIST" ] && echo 1 || echo 0)"
 	json_add_string error "$(head -c 400 "$STATE_DIR/error" 2>/dev/null)"
-
-	tmp_det="$(detect_consoles)"
-	tmp_man="$(manual_consoles)"
-	tmp_clients="$(known_clients)"
-	tmp_map="$(mac_ip_map)"
-	act_m=" $(active_macs | tr '\n' ' ') "
-	act_i=" $(active_ips | tr '\n' ' ') "
 	json_add_int detected "$(echo "$tmp_det" | grep -c .)"
 
 	local merged watch_ips=""
@@ -2813,13 +3246,43 @@ status_json() {
 			}
 		}')"
 
-	# Kick off parallel live console reachability/port probes now so they overlap with OpenClash inspection
-	local probe_ips="" probe_out="$STATE_DIR/status-probe.$$" probe_pid="" probe_rows="" probed_at=0
+	# Dispatch console probes & DNS self-tests:
+	# - --fast: read warm 60s caches without blocking (zero ping/curl/nc/nslookup on first paint)
+	# - default / --force: run probe_ips_parallel + dns_tests_run_parallel concurrently, overlapping OpenClash inspection
+	local probe_ips="" probe_ips_norm="" probe_out="$STATE_DIR/status-probe.$$" probe_pid="" probe_rows="" probed_at=0 probe_skipped=0
+	local dns_test_out="$STATE_DIR/status-dnstest.$$" dns_test_pid=""
+	local dns_sys_res="skipped" dns_sys_aaaa_res="skipped" v6_aaaa_res="skipped" dns_game_res="skipped"
 	probe_ips="$(printf '%s\n' "$merged" | awk -F'|' '$2 != "" && $2 != "-" { print $2 }' | sort -u | tr '\n' ' ')"
-	if [ "${PS5BLOCK_SKIP_PROBE:-0}" != "1" ] && [ -n "$probe_ips" ]; then
+	probe_ips_norm="$(echo $probe_ips)"
+
+	if [ "${PS5BLOCK_SKIP_PROBE:-0}" = "1" ]; then
+		probe_skipped=1
+	elif [ "$fast_mode" = "1" ]; then
+		if probe_cache_load "$probe_ips_norm"; then
+			probed_at="$_PC_TS"
+			probe_rows="$_PC_ROWS"
+		else
+			probe_skipped=1
+		fi
+	elif [ -n "$probe_ips_norm" ]; then
 		mkdir -p "$STATE_DIR" 2>/dev/null || true
-		probe_ips_parallel "$probe_ips" "$probe_out" &
+		probe_ips_parallel "$probe_ips_norm" "$probe_out" &
 		probe_pid=$!
+	fi
+
+	if [ "$enabled" = "1" ] && [ "$dns_block_en" = "1" ]; then
+		if [ "$fast_mode" = "1" ]; then
+			if dns_tests_cache_load "$dns_cache_key"; then
+				dns_sys_res="$_DC_SYS"
+				dns_sys_aaaa_res="$_DC_SYS_AAAA"
+				v6_aaaa_res="$_DC_V6_AAAA"
+				dns_game_res="$_DC_GAME"
+			fi
+		else
+			mkdir -p "$STATE_DIR" 2>/dev/null || true
+			dns_tests_run_parallel "$dns_bl" "$dns_probe_ip" "$dns_probe_port" "$v6_probe_ip" "$v6_probe_port" "$dns_cache_key" "$dns_test_out" &
+			dns_test_pid=$!
+		fi
 	fi
 
 	# Inspect OpenClash early so console entries can carry per-console routing status
@@ -2850,20 +3313,60 @@ status_json() {
 		oc_dns_redir="$(oc_uci enable_redirect_dns)"
 		oc_dns_port="$(oc_uci dns_port)"; [ -n "$oc_dns_port" ] || oc_dns_port="7874"
 		oc_lan_ac="$(oc_uci lan_ac_mode)"
-		oc_black_ips_uci=" $(oc_uci lan_ac_black_ips | tr '\n' ' ') "
-		oc_white_ips_uci=" $(oc_uci lan_ac_white_ips | tr '\n' ' ') "
+		case "$oc_lan_ac" in
+			0) oc_black_ips_uci=" $(oc_uci lan_ac_black_ips | tr '\n' ' ') " ;;
+			1) oc_white_ips_uci=" $(oc_uci lan_ac_white_ips | tr '\n' ' ') " ;;
+		esac
 		case "$oc_en_mode" in *fake-ip*) oc_is_fakeip=1 ;; esac
 
 		if [ "$oc_run" = "1" ]; then
-			oc_ch_dstnat="$(nft list chain inet fw4 dstnat 2>/dev/null)"
-			oc_ch_v4="$(nft list chain inet fw4 openclash 2>/dev/null)"
-			oc_ch_v6="$(nft list chain inet fw4 openclash_v6 2>/dev/null)"
-			oc_ch_m4="$(nft list chain inet fw4 openclash_mangle 2>/dev/null)"
-			oc_ch_m6="$(nft list chain inet fw4 openclash_mangle_v6 2>/dev/null)"
-			[ -n "$oc_ch_v4" ] && oc_has_v4=1
-			[ -n "$oc_ch_v6" ] && oc_has_v6=1
-			[ -n "$oc_ch_m4" ] && oc_has_m4=1
-			[ -n "$oc_ch_m6" ] && oc_has_m6=1
+			local fw4_tbl="" oc_fw4_parsed="" _fk _frest
+			fw4_tbl="$(nft list table inet fw4 2>/dev/null)"
+			if [ -n "$fw4_tbl" ]; then
+				oc_fw4_parsed="$(oc_parse_fw4_dump "$fw4_tbl" "$oc_lan_ac")"
+				while IFS='|' read -r _fk _frest; do
+					case "$_fk" in
+						H)
+							case "$_frest" in
+								v4) oc_has_v4=1 ;;
+								v6) oc_has_v6=1 ;;
+								m4) oc_has_m4=1 ;;
+								m6) oc_has_m6=1 ;;
+							esac
+							;;
+						P)
+							case "$_frest" in
+								tcp=*) oc_byp_tcp_pkts="${_frest#tcp=}" ;;
+								udp=*) oc_byp_udp_pkts="${_frest#udp=}" ;;
+							esac
+							;;
+						B) oc_black_ips_nft="${oc_black_ips_nft}${_frest} " ;;
+						W) oc_white_ips_nft="${oc_white_ips_nft}${_frest} " ;;
+						D) oc_ch_dstnat="${oc_ch_dstnat:+$oc_ch_dstnat
+}${_frest}" ;;
+					esac
+				done <<EOF
+$oc_fw4_parsed
+EOF
+				[ -n "$oc_black_ips_nft" ] && oc_black_ips_nft=" $oc_black_ips_nft"
+				[ -n "$oc_white_ips_nft" ] && oc_white_ips_nft=" $oc_white_ips_nft"
+			else
+				oc_ch_dstnat="$(nft list chain inet fw4 dstnat 2>/dev/null)"
+				oc_ch_v4="$(nft list chain inet fw4 openclash 2>/dev/null)"
+				oc_ch_v6="$(nft list chain inet fw4 openclash_v6 2>/dev/null)"
+				oc_ch_m4="$(nft list chain inet fw4 openclash_mangle 2>/dev/null)"
+				oc_ch_m6="$(nft list chain inet fw4 openclash_mangle_v6 2>/dev/null)"
+				[ -n "$oc_ch_v4" ] && oc_has_v4=1
+				[ -n "$oc_ch_v6" ] && oc_has_v6=1
+				[ -n "$oc_ch_m4" ] && oc_has_m4=1
+				[ -n "$oc_ch_m6" ] && oc_has_m6=1
+				oc_byp_tcp_pkts="$(oc_chain_pkt_sum "$oc_ch_v4" '@lan_ac_black_ips')"
+				oc_byp_udp_pkts="$(oc_chain_pkt_sum "$oc_ch_m4" '@lan_ac_black_ips')"
+				case "$oc_lan_ac" in
+					0) oc_black_ips_nft=" $(oc_nft_set_elems lan_ac_black_ips | tr '\n' ' ') " ;;
+					1) oc_white_ips_nft=" $(oc_nft_set_elems lan_ac_white_ips | tr '\n' ' ') " ;;
+				esac
+			fi
 			oc_dns_v4_lines="$(oc_dns_hijack_v4_lines "$oc_ch_dstnat")"
 			oc_dns_v6_lines="$(oc_dns_hijack_v6_lines "$oc_ch_dstnat")"
 			if [ -n "$oc_dns_v4_lines" ]; then
@@ -2878,10 +3381,6 @@ status_json() {
 				oc_dns_v6_port="$(printf '%s\n' "$oc_dns_v6_lines" | oc_hijack_target_ports)"
 				case ",$oc_dns_v6_port," in *",$DNS_FWD_PORT,"*|*",$DNS_V6_GUARD_PORT,"*) oc_dns_v6_bad_port=1 ;; esac
 			fi
-			oc_byp_tcp_pkts="$(oc_chain_pkt_sum "$oc_ch_v4" '@lan_ac_black_ips')"
-			oc_byp_udp_pkts="$(oc_chain_pkt_sum "$oc_ch_m4" '@lan_ac_black_ips')"
-			oc_black_ips_nft=" $(oc_nft_set_elems lan_ac_black_ips | tr '\n' ' ') "
-			oc_white_ips_nft=" $(oc_nft_set_elems lan_ac_white_ips | tr '\n' ' ') "
 			oc_dnsmasq_forwards_to "$oc_dns_port" && oc_dnsmasq_up=1
 		fi
 	fi
@@ -2911,6 +3410,7 @@ status_json() {
 		[ -r "$probe_out" ] && probe_rows="$(cat "$probe_out" 2>/dev/null)"
 		rm -f "$probe_out"
 		probed_at="$(date +%s)"
+		probe_cache_write "$probed_at" "$probe_ips_norm" "$probe_rows"
 	fi
 	json_add_int probed_at "$probed_at"
 
@@ -2919,7 +3419,8 @@ status_json() {
 	while IFS='|' read -r m ip h how on man men nm am sh; do
 		[ -n "$m" ] || continue
 		local is_act=0 oc_st="inactive"
-		local live_on="$on" reach="$on" pm_open=0 elf_open=0 ft_open=0 jb_st="offline" p_line=""
+		local live_on="$on" reach="$on" pm_open=0 elf_open=0 ft_open=0 jb_st="offline"
+		local p_found=0 _p_ip _p_r _p_pm _p_elf _p_ft _p_jb
 		case "$mode" in
 			global) [ "$enabled" = "1" ] && is_act=1 ;;
 			ip)     case "$act_i" in *" $ip "*) is_act=1 ;; esac ;;
@@ -2928,18 +3429,22 @@ status_json() {
 		if [ "$ip" != "-" ]; then
 			case " $watch_ips " in *" $ip "*) ;; *) watch_ips="${watch_ips:+$watch_ips }$ip" ;; esac
 			oc_st="$(oc_console_route_state "$ip")"
-			if [ "${PS5BLOCK_SKIP_PROBE:-0}" = "1" ]; then
+			if [ "$probe_skipped" = "1" ]; then
 				jb_st="unknown"
 			else
-				p_line="$(printf '%s\n' "$probe_rows" | awk -F'|' -v t="$ip" '$1 == t { print; exit }')"
-				if [ -n "$p_line" ]; then
-					reach="$(printf '%s\n' "$p_line" | cut -d'|' -f2)"
-					pm_open="$(printf '%s\n' "$p_line" | cut -d'|' -f3)"
-					elf_open="$(printf '%s\n' "$p_line" | cut -d'|' -f4)"
-					ft_open="$(printf '%s\n' "$p_line" | cut -d'|' -f5)"
-					jb_st="$(printf '%s\n' "$p_line" | cut -d'|' -f6)"
-					live_on="$reach"
-				else
+				if [ -n "$probe_rows" ]; then
+					while IFS='|' read -r _p_ip _p_r _p_pm _p_elf _p_ft _p_jb; do
+						if [ "$_p_ip" = "$ip" ]; then
+							reach="${_p_r:-0}"; pm_open="${_p_pm:-0}"; elf_open="${_p_elf:-0}"
+							ft_open="${_p_ft:-0}"; jb_st="${_p_jb:-offline}"; live_on="$reach"
+							p_found=1
+							break
+						fi
+					done <<EOF
+$probe_rows
+EOF
+				fi
+				if [ "$p_found" != "1" ]; then
 					reach=0
 					live_on=0
 					jb_st="offline"
@@ -2998,83 +3503,140 @@ EOF
 	for d in $(lan_devices); do json_add_string "" "$d"; done
 	json_close_array
 
+	# Parse all nft rule counters and set sizes from the single nft_tbl dump (zero extra nft/awk/grep forks)
+	local cnt="" _ck _cv
+	local c_fd=0 c_fd6=0 c_fd6l=0 c_fdp=0 c_fd6p=0 c_fd6lp=0 c_fdl=0 c_fd6l_k=0 c_fd6ll=0
+	local c_rfd=0 c_rfd6=0 c_rfdp=0 c_rfd6p=0 c_rfdl=0 c_rfd6l=0
+	local c_rds=0 c_rds6=0 c_rdot=0 c_rdoh4=0 c_rdoh6=0 c_rl3v4=0 c_rl3v6=0
+	local c_ds=0 c_ds6=0 c_ds6l=0 c_dv6g=0 c_dl6=0 c_dot=0 c_doh4=0 c_doh6=0
+	local c_l3v4=0 c_l3v6=0 c_lo=0 c_jbh=0 c_jbhs=0
+	local h_fd=0 h_fd6=0 h_fd6l=0 h_rep=0 h_ds=0 h_ds6=0 h_ds6l=0 h_dv6g=0 h_dl6=0
+	local h_dot=0 h_doh4=0 h_l3v4=0 h_l3v6=0 h_l3v6l=0 h_lo=0
+
+	if [ "$applied" = "1" ] && [ -n "$nft_tbl" ]; then
+		cnt="$(nft_counters_from_dump "$nft_tbl")"
+		read -r doh4_cnt doh6_cnt m4 m6 has_doh4 has_doh6 has_upd4 has_upd6 <<EOF
+$(table_set_counts_from_dump "$nft_tbl")
+EOF
+		[ "$has_doh4" = "1" ] || doh4_cnt="$(set_count doh4)"
+		[ "$has_doh6" = "1" ] || doh6_cnt="$(set_count doh6)"
+		[ "$has_upd4" = "1" ] || m4="$(set_count upd4)"
+		[ "$has_upd6" = "1" ] || m6="$(set_count upd6)"
+		while read -r _ck _cv; do
+			[ -n "$_ck" ] || continue
+			case "$_cv" in ''|*[!0-9]*) _cv=0 ;; esac
+			case "$_ck" in
+				force_dns)             c_fd=$((c_fd + _cv)); h_fd=1 ;;
+				force_dns_v6)          c_fd6=$((c_fd6 + _cv)); h_fd6=1; h_fd=1 ;;
+				force_dns_v6_lan)      c_fd6l=$((c_fd6l + _cv)); h_fd6l=1; h_fd=1 ;;
+				force_dns_pkts)        c_fdp=$((c_fdp + _cv)) ;;
+				force_dns_v6_pkts)     c_fd6p=$((c_fd6p + _cv)) ;;
+				force_dns_v6_lan_pkts) c_fd6lp=$((c_fd6lp + _cv)) ;;
+				force_dns_leak)        c_fdl=$((c_fdl + _cv)) ;;
+				force_dns_v6_leak)     c_fd6l_k=$((c_fd6l_k + _cv)) ;;
+				force_dns_v6_lan_leak) c_fd6ll=$((c_fd6ll + _cv)) ;;
+				rep_force_dns)         c_rfd=$((c_rfd + _cv)); h_rep=1; h_fd=1 ;;
+				rep_force_dns_v6)      c_rfd6=$((c_rfd6 + _cv)); h_fd=1 ;;
+				rep_force_dns_pkts)    c_rfdp=$((c_rfdp + _cv)) ;;
+				rep_force_dns_v6_pkts) c_rfd6p=$((c_rfd6p + _cv)) ;;
+				rep_force_dns_leak)    c_rfdl=$((c_rfdl + _cv)) ;;
+				rep_force_dns_v6_leak) c_rfd6l=$((c_rfd6l + _cv)) ;;
+				rep_dns_local)         h_rep=1 ;;
+				rep_dns_strict)        c_rds=$((c_rds + _cv)); h_rep=1 ;;
+				rep_dns_strict_v6)     c_rds6=$((c_rds6 + _cv)) ;;
+				rep_dot)               c_rdot=$((c_rdot + _cv)); h_rep=1 ;;
+				rep_doh4)              c_rdoh4=$((c_rdoh4 + _cv)); h_rep=1 ;;
+				rep_doh6)              c_rdoh6=$((c_rdoh6 + _cv)) ;;
+				rep_l3_v4)             c_rl3v4=$((c_rl3v4 + _cv)); h_rep=1 ;;
+				rep_l3_v6)             c_rl3v6=$((c_rl3v6 + _cv)) ;;
+				dns_strict)            c_ds=$((c_ds + _cv)); h_ds=1 ;;
+				dns_strict_v6)         c_ds6=$((c_ds6 + _cv)); h_ds6=1 ;;
+				dns_strict_v6_lan)     c_ds6l=$((c_ds6l + _cv)); h_ds6l=1 ;;
+				dns_v6_guard_local)    c_dv6g=$((c_dv6g + _cv)); h_dv6g=1 ;;
+				dns_local_v6)          c_dl6=$((c_dl6 + _cv)); h_dl6=1 ;;
+				dot)                   c_dot=$((c_dot + _cv)); h_dot=1 ;;
+				doh4)                  c_doh4=$((c_doh4 + _cv)); h_doh4=1 ;;
+				doh6)                  c_doh6=$((c_doh6 + _cv)) ;;
+				l3_v4)                 c_l3v4=$((c_l3v4 + _cv)); h_l3v4=1 ;;
+				l3_v4_in|l3_v4_in_drop) c_l3v4=$((c_l3v4 + _cv)) ;;
+				l3_v6)                 c_l3v6=$((c_l3v6 + _cv)); h_l3v6=1 ;;
+				l3_v6_in|l3_v6_in_drop) c_l3v6=$((c_l3v6 + _cv)) ;;
+				l3_v6_lan)             c_l3v6=$((c_l3v6 + _cv)); h_l3v6l=1 ;;
+				l3_v6_in_lan|l3_v6_in_drop_lan) c_l3v6=$((c_l3v6 + _cv)) ;;
+				lan_only_v4|lan_only_v6|lan_only_mac|lan_only_v4_fwd|lan_only_mac_fwd) c_lo=$((c_lo + _cv)); h_lo=1 ;;
+				lan_only_v4_in|lan_only_v4_in_drop|lan_only_v6_fwd) c_lo=$((c_lo + _cv)) ;;
+				jb_http)               c_jbh=$((c_jbh + _cv)) ;;
+				jb_https)              c_jbhs=$((c_jbhs + _cv)) ;;
+			esac
+		done <<EOF
+$cnt
+EOF
+	fi
+
 	# layers
-	local cnt fd_flows fd_pkts fd_disp fd_leak l3_v4_pkts l3_v6_pkts l3_pkts l3_v6_lan_loaded=0 l3_v6_rule_loaded=0 l3_v6_lan_shield=0
+	local fd_flows fd_pkts fd_disp fd_leak l3_v4_pkts l3_v6_pkts l3_pkts l3_v6_lan_loaded="$h_l3v6l" l3_v6_rule_loaded=0 l3_v6_lan_shield=0
 	local rep_en rep_det rep_cfg rep_act rep_active=0 rep_clients=0 rep_fd_disp rep_pkts rep_m
-	local main_dp up_tgt dns_sys_res="skipped" dns_sys_aaaa_res="skipped" dns_game_res="skipped"
-	local sm dns_v6_rule="none" dns_v6_active=0 dns_v6_pkts=0 dns_v6_flows=0 dns_v6_leak=0
-	local v6_guard_run=0 main_clean=0 lan_only_en=0 lan_only_act=0 lan_only_pkts=0
-	local dns_probe_ip="127.0.0.1" dns_probe_port v6_probe_ip="127.0.0.1" v6_probe_port v6_aaaa_res="skipped"
-	main_dp="$(main_dns_port)"
-	up_tgt="$(upstream_dns_target)"
-	sm="$(strict_mode)"
-	lan_only_en="$(lan_only_mode)"
-	dns_v6_guard_running && v6_guard_run=1
-	main_dns_clean && main_clean=1
-	cnt="$(nft_counters)"
-	pk() { echo "$cnt" | awk -v c="$1" '$1 == c { s += $2 } END { print s + 0 }'; }
+	local dns_v6_rule="none" dns_v6_active=0 dns_v6_pkts=0 dns_v6_flows=0 dns_v6_leak=0
+	local lan_only_act=0 lan_only_pkts="$c_lo"
+
 	rep_en="$(cfg repeater_block 0)"
 	rep_det="$(detected_repeater_macs)"
 	rep_cfg="$(configured_repeater_macs)"
 	rep_act="$(active_repeater_macs)"
-	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$rep_en" = "1" ] && [ "$mode" != "global" ] && [ -n "$rep_act" ]; then
-		echo "$cnt" | grep -qE '^rep_(force_dns|dns_local|dns_strict|dot|doh4|l3_v4) ' && rep_active=1
+	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$rep_en" = "1" ] && [ "$mode" != "global" ] && [ -n "$rep_act" ] && [ "$h_rep" = "1" ]; then
+		rep_active=1
 	fi
-	rep_fd_disp="$(( $(pk rep_force_dns_pkts) + $(pk rep_force_dns_v6_pkts) ))"
-	[ "$(( $(pk rep_force_dns) + $(pk rep_force_dns_v6) ))" -gt "$rep_fd_disp" ] && rep_fd_disp="$(( $(pk rep_force_dns) + $(pk rep_force_dns_v6) ))"
-	rep_pkts="$(( rep_fd_disp + $(pk rep_force_dns_leak) + $(pk rep_force_dns_v6_leak) + $(pk rep_dns_strict) + $(pk rep_dns_strict_v6) + $(pk rep_dot) + $(pk rep_doh4) + $(pk rep_doh6) + $(pk rep_l3_v4) + $(pk rep_l3_v6) ))"
+	rep_fd_disp=$((c_rfdp + c_rfd6p))
+	[ $((c_rfd + c_rfd6)) -gt "$rep_fd_disp" ] && rep_fd_disp=$((c_rfd + c_rfd6))
+	rep_pkts=$((rep_fd_disp + c_rfdl + c_rfd6l + c_rds + c_rds6 + c_rdot + c_rdoh4 + c_rdoh6 + c_rl3v4 + c_rl3v6))
 	rep_clients="$(echo "$tmp_clients" | awk -v rmacs="$(echo "${rep_act:-$rep_det}" | tr '\n' ' ')" '
 		BEGIN { n = split(rmacs, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") rm[a[i]] = 1 }
 		NF >= 6 && ($6 == "1" || ($5 != "-" && ($5 in rm))) { c++ }
 		END { print c + 0 }')"
 
-	fd_flows="$(( $(pk force_dns) + $(pk force_dns_v6) + $(pk force_dns_v6_lan) + $(pk rep_force_dns) + $(pk rep_force_dns_v6) ))"
-	fd_pkts="$(( $(pk force_dns_pkts) + $(pk force_dns_v6_pkts) + $(pk force_dns_v6_lan_pkts) + $(pk rep_force_dns_pkts) + $(pk rep_force_dns_v6_pkts) ))"
+	fd_flows=$((c_fd + c_fd6 + c_fd6l + c_rfd + c_rfd6))
+	fd_pkts=$((c_fdp + c_fd6p + c_fd6lp + c_rfdp + c_rfd6p))
 	fd_disp="$fd_pkts"; [ "$fd_flows" -gt "$fd_disp" ] && fd_disp="$fd_flows"
-	fd_leak="$(( $(pk force_dns_leak) + $(pk force_dns_v6_leak) + $(pk force_dns_v6_lan_leak) + $(pk rep_force_dns_leak) + $(pk rep_force_dns_v6_leak) ))"
-	l3_v4_pkts="$(( $(pk l3_v4) + $(pk rep_l3_v4) + $(pk l3_v4_in) + $(pk l3_v4_in_drop) ))"
-	l3_v6_pkts="$(( $(pk l3_v6) + $(pk rep_l3_v6) + $(pk l3_v6_in) + $(pk l3_v6_in_drop) + $(pk l3_v6_lan) + $(pk l3_v6_in_lan) + $(pk l3_v6_in_drop_lan) ))"
-	l3_pkts="$(( l3_v4_pkts + l3_v6_pkts ))"
-	if [ "$lan_only_en" = "1" ] && echo "$cnt" | grep -qE '^(lan_only_v4|lan_only_v6|lan_only_mac|lan_only_v4_fwd|lan_only_mac_fwd) '; then
-		lan_only_act=1
-	fi
-	lan_only_pkts="$(( $(pk lan_only_v4) + $(pk lan_only_v6) + $(pk lan_only_mac) + $(pk lan_only_v4_fwd) + $(pk lan_only_v4_in) + $(pk lan_only_v4_in_drop) + $(pk lan_only_v6_fwd) + $(pk lan_only_mac_fwd) ))"
-	echo "$cnt" | grep -q '^l3_v6_lan ' && l3_v6_lan_loaded=1
+	fd_leak=$((c_fdl + c_fd6l_k + c_fd6ll + c_rfdl + c_rfd6l))
+	l3_v4_pkts=$((c_l3v4 + c_rl3v4))
+	l3_v6_pkts=$((c_l3v6 + c_rl3v6))
+	l3_pkts=$((l3_v4_pkts + l3_v6_pkts))
+	[ "$lan_only_en" = "1" ] && [ "$h_lo" = "1" ] && lan_only_act=1
 	if [ "$mode" = "ip" ]; then
 		l3_v6_rule_loaded="$l3_v6_lan_loaded"
 		if [ "$sm" = "1" ]; then
 			dns_v6_rule="strict_lan"
-			echo "$cnt" | grep -q '^dns_strict_v6_lan ' && dns_v6_active=1
-			dns_v6_pkts="$(pk dns_strict_v6_lan)"
-		elif [ "$(layer force_dns)" = "1" ]; then
+			dns_v6_active="$h_ds6l"
+			dns_v6_pkts="$c_ds6l"
+		elif [ "$force_dns_en" = "1" ]; then
 			dns_v6_rule="redirect_lan"
-			echo "$cnt" | grep -q '^force_dns_v6_lan ' && dns_v6_active=1
-			dns_v6_flows="$(pk force_dns_v6_lan)"
-			dns_v6_pkts="$(pk force_dns_v6_lan_pkts)"
+			dns_v6_active="$h_fd6l"
+			dns_v6_flows="$c_fd6l"
+			dns_v6_pkts="$c_fd6lp"
 			[ "$dns_v6_flows" -gt "$dns_v6_pkts" ] && dns_v6_pkts="$dns_v6_flows"
-			dns_v6_leak="$(pk force_dns_v6_lan_leak)"
-		elif echo "$cnt" | grep -q '^dns_v6_guard_local '; then
+			dns_v6_leak="$c_fd6ll"
+		elif [ "$h_dv6g" = "1" ]; then
 			dns_v6_rule="local_lan"
 			dns_v6_active=1
-			dns_v6_pkts="$(pk dns_v6_guard_local)"
+			dns_v6_pkts="$c_dv6g"
 		fi
 	else
-		echo "$cnt" | grep -q '^l3_v6 ' && l3_v6_rule_loaded=1
+		l3_v6_rule_loaded="$h_l3v6"
 		if [ "$sm" = "1" ]; then
 			dns_v6_rule="strict"
-			echo "$cnt" | grep -q '^dns_strict_v6 ' && dns_v6_active=1
-			dns_v6_pkts="$(( $(pk dns_strict_v6) + $(pk rep_dns_strict_v6) ))"
-		elif [ "$(layer force_dns)" = "1" ]; then
+			dns_v6_active="$h_ds6"
+			dns_v6_pkts=$((c_ds6 + c_rds6))
+		elif [ "$force_dns_en" = "1" ]; then
 			dns_v6_rule="redirect"
-			echo "$cnt" | grep -q '^force_dns_v6 ' && dns_v6_active=1
-			dns_v6_flows="$(( $(pk force_dns_v6) + $(pk rep_force_dns_v6) ))"
-			dns_v6_pkts="$(( $(pk force_dns_v6_pkts) + $(pk rep_force_dns_v6_pkts) ))"
+			dns_v6_active="$h_fd6"
+			dns_v6_flows=$((c_fd6 + c_rfd6))
+			dns_v6_pkts=$((c_fd6p + c_rfd6p))
 			[ "$dns_v6_flows" -gt "$dns_v6_pkts" ] && dns_v6_pkts="$dns_v6_flows"
-			dns_v6_leak="$(( $(pk force_dns_v6_leak) + $(pk rep_force_dns_v6_leak) ))"
-		elif echo "$cnt" | grep -q '^dns_local_v6 '; then
+			dns_v6_leak=$((c_fd6l_k + c_rfd6l))
+		elif [ "$h_dl6" = "1" ]; then
 			dns_v6_rule="local"
 			dns_v6_active=1
-			dns_v6_pkts="$(pk dns_local_v6)"
+			dns_v6_pkts="$c_dl6"
 		fi
 	fi
 
@@ -3094,9 +3656,8 @@ EOF
 		json_close_array
 	json_close_object
 
-	local jb_en jb_md jb_rt jb_rt_ok=0 jb_lip jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_dr=0 jb_cert=0 jb_cexp="" jb_hpk jb_hspk jb_act=0 jb_dom
+	local jb_md jb_rt jb_rt_ok=0 jb_hp jb_hsp jb_hr=0 jb_hsr=0 jb_cert=0 jb_cexp="" jb_cert_pair="" jb_hpk="$c_jbh" jb_hspk="$c_jbhs" jb_act=0 jb_dom
 	local jb_pmode jb_pdir jb_pdir_ok=0 jb_pdelay jb_pnames jb_pcount=0 jb_pn jb_psz jb_psp jb_pcnt jb_pts
-	jb_en="$(jb_enabled)"
 	jb_md="$(jb_mode)"
 	jb_rt="$(jb_root)"
 	[ -r "$jb_rt/index.html" ] && jb_rt_ok=1
@@ -3105,20 +3666,18 @@ EOF
 	[ -d "$jb_pdir" ] && jb_pdir_ok=1
 	jb_pdelay="$(jb_payload_delay_ms)"
 	jb_pnames="$(jb_payload_list_names "$jb_pdir")"
-	jb_lip="$(lan_primary_ip)"
 	jb_hp="$(jb_http_port)"
 	jb_hsp="$(jb_https_port)"
-	jb_uhttpd_running "$JB_HTTP_PID" "$JB_HTTP_STAGE" && jb_hr=1
-	jb_uhttpd_running "$JB_HTTPS_PID" "$JB_HTTPS_STAGE" && jb_hsr=1
-	[ -f "$DNS_FWD_PID" ] && kill -0 "$(cat "$DNS_FWD_PID" 2>/dev/null)" 2>/dev/null && jb_dr=1
-	if jb_cert_valid "$jb_lip"; then
-		jb_cert=1
-		jb_cexp="$(jb_cert_expiry)"
-	elif [ -s "$JB_CERT_FILE" ]; then
-		jb_cexp="$(jb_cert_expiry)"
+	if [ "$jb_en" = "1" ] || [ -f "$JB_HTTP_PID" ]; then
+		jb_uhttpd_running "$JB_HTTP_PID" "$JB_HTTP_STAGE" && jb_hr=1
 	fi
-	jb_hpk="$(pk jb_http)"
-	jb_hspk="$(pk jb_https)"
+	if [ "$jb_en" = "1" ] || [ -f "$JB_HTTPS_PID" ]; then
+		jb_uhttpd_running "$JB_HTTPS_PID" "$JB_HTTPS_STAGE" && jb_hsr=1
+	fi
+	jb_cert_pair="$(jb_cert_status_cached "$jb_lip")"
+	jb_cert="${jb_cert_pair%%|*}"
+	jb_cexp="${jb_cert_pair#*|}"
+	case "$jb_cert" in 0|1) ;; *) jb_cert=0 ;; esac
 	if [ "$enabled" = "1" ] && [ "$applied" = "1" ] && [ "$jb_en" = "1" ] && [ "$jb_hr" = "1" ] && [ "$jb_hsr" = "1" ] && [ "$jb_dr" = "1" ]; then
 		jb_act=1
 	fi
@@ -3184,35 +3743,21 @@ EOF
 		json_close_array
 	json_close_object
 
+	if [ -n "$dns_test_pid" ]; then
+		wait "$dns_test_pid" 2>/dev/null || true
+		if [ -r "$dns_test_out" ]; then
+			IFS='|' read -r dns_sys_res dns_sys_aaaa_res v6_aaaa_res dns_game_res < "$dns_test_out" 2>/dev/null || true
+		fi
+		rm -f "$dns_test_out"
+	fi
+
 	json_add_object layers
 		json_add_object dns
-			json_add_boolean enabled "$(layer dns_block)"
+			json_add_boolean enabled "$dns_block_en"
 			local dns_present=0 dns_sink_act=0
-			dns_entry_present && dns_present=1
 			[ "$jb_dr" = "1" ] && dns_sink_act=1
+			[ "$dns_sink_act" = "1" ] || { dns_entry_present && dns_present=1; }
 			[ "$dns_sink_act" = "1" ] || [ "$dns_present" = "1" ] && json_add_boolean active 1 || json_add_boolean active 0
-			dns_probe_port="$main_dp"; dns_probe_ip="127.0.0.1"
-			if [ "$jb_dr" = "1" ] && [ -n "$jb_lip" ]; then
-				dns_probe_port="$DNS_FWD_PORT"
-				dns_probe_ip="$jb_lip"
-			fi
-			v6_probe_port="$dns_probe_port"; v6_probe_ip="$dns_probe_ip"
-			if [ "$mode" = "ip" ] && [ "$v6_guard_run" = "1" ] && [ -n "$jb_lip" ]; then
-				v6_probe_port="$DNS_V6_GUARD_PORT"
-				v6_probe_ip="$jb_lip"
-			fi
-			if [ "$enabled" = "1" ] && [ "$(layer dns_block)" = "1" ]; then
-				dns_sys_res="$(dns_test_host "$TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
-				dns_sys_aaaa_res="$(dns_test_host_aaaa "$TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
-				if [ "$v6_probe_port" = "$dns_probe_port" ] && [ "$v6_probe_ip" = "$dns_probe_ip" ]; then
-					v6_aaaa_res="$dns_sys_aaaa_res"
-				else
-					v6_aaaa_res="$(dns_test_host_aaaa "$TEST_HOST" "$v6_probe_port" "$v6_probe_ip")"
-				fi
-				if [ "$(cfg blocklist all)" = "all" ]; then
-					dns_game_res="$(dns_test_host "$GAME_TEST_HOST" "$dns_probe_port" "$dns_probe_ip")"
-				fi
-			fi
 			json_add_int main_port "$main_dp"
 			json_add_int sinkhole_port "$DNS_FWD_PORT"
 			json_add_boolean sinkhole_running "$jb_dr"
@@ -3226,8 +3771,8 @@ EOF
 			json_add_string game_test "$dns_game_res"
 		json_close_object
 		json_add_object force_dns
-			json_add_boolean enabled "$(layer force_dns)"
-			echo "$cnt" | grep -qE '^(force_dns|force_dns_v6|force_dns_v6_lan|rep_force_dns|rep_force_dns_v6) ' && json_add_boolean active 1 || json_add_boolean active 0
+			json_add_boolean enabled "$force_dns_en"
+			json_add_boolean active "$h_fd"
 			json_add_int packets "$fd_disp"
 			json_add_int flows "$fd_flows"
 			json_add_int leaked_dropped "$fd_leak"
@@ -3236,20 +3781,20 @@ EOF
 		json_close_object
 		json_add_object dns_strict
 			json_add_boolean enabled "$sm"
-			echo "$cnt" | grep -q '^dns_strict ' && json_add_boolean active 1 || json_add_boolean active 0
-			json_add_int packets "$(( $(pk dns_strict) + $(pk dns_strict_v6) + $(pk dns_strict_v6_lan) + $(pk rep_dns_strict) + $(pk rep_dns_strict_v6) ))"
+			json_add_boolean active "$h_ds"
+			json_add_int packets "$((c_ds + c_ds6 + c_ds6l + c_rds + c_rds6))"
 		json_close_object
 		json_add_object dot
-			json_add_boolean enabled "$(layer block_dot)"
-			echo "$cnt" | grep -q '^dot ' && json_add_boolean active 1 || json_add_boolean active 0
-			json_add_int packets "$(( $(pk dot) + $(pk rep_dot) ))"
+			json_add_boolean enabled "$dot_en"
+			json_add_boolean active "$h_dot"
+			json_add_int packets "$((c_dot + c_rdot))"
 		json_close_object
 		json_add_object doh
-			json_add_boolean enabled "$(layer block_doh)"
-			echo "$cnt" | grep -q '^doh4 ' && json_add_boolean active 1 || json_add_boolean active 0
-			json_add_int packets "$(( $(pk doh4) + $(pk doh6) + $(pk rep_doh4) + $(pk rep_doh6) ))"
-			json_add_int v4 "$(set_count doh4)"
-			json_add_int v6 "$(set_count doh6)"
+			json_add_boolean enabled "$doh_en"
+			json_add_boolean active "$h_doh4"
+			json_add_int packets "$((c_doh4 + c_doh6 + c_rdoh4 + c_rdoh6))"
+			json_add_int v4 "$doh4_cnt"
+			json_add_int v6 "$doh6_cnt"
 		json_close_object
 		json_add_object lan_only
 			json_add_boolean enabled "$lan_only_en"
@@ -3257,10 +3802,8 @@ EOF
 			json_add_int packets "$lan_only_pkts"
 		json_close_object
 		json_add_object l3
-			json_add_boolean enabled "$(layer l3_block)"
-			local l3_loaded=0
-			echo "$cnt" | grep -q '^l3_v4 ' && l3_loaded=1
-			m4="$(set_count upd4)"; m6="$(set_count upd6)"
+			json_add_boolean enabled "$l3_en"
+			local l3_loaded="$h_l3v4"
 			[ "$l3_v6_lan_loaded" = "1" ] && [ "$m6" -gt 0 ] && l3_v6_lan_shield=1
 			json_add_boolean rules_loaded "$l3_loaded"
 			[ "$l3_loaded" = "1" ] && [ "$((m4 + m6))" -gt 0 ] && json_add_boolean active 1 || json_add_boolean active 0
@@ -3277,10 +3820,10 @@ EOF
 		json_close_object
 	json_close_object
 
-	# live activity for monitored console IPs
+	# live activity for monitored console IPs (skipped on --fast first paint; populated by background refresh)
 	json_add_array activity
-	local act_rows
-	act_rows="$(console_activity "$watch_ips")"
+	local act_rows=""
+	[ "$fast_mode" = "1" ] || act_rows="$(console_activity "$watch_ips")"
 	while IFS='|' read -r pr os od dp rs rd bk pks rby ttl cst; do
 		[ -n "$pr" ] || continue
 		json_add_object
@@ -3302,7 +3845,7 @@ EOF
 	json_close_array
 
 	# integrations: OpenClash, QCA NSS/ECM hardware offload, and SSR Plus+
-	local ssr_inst=0 ssr_run=0 ssr_m ssr_proxied="" wip
+	local ssr_inst=0 ssr_run=0 ssr_m="" ssr_proxied="" wip
 	local oc_bypassed="" oc_proxied="" oc_uci_only="" oc_dns_coop="disabled" oc_health="not_installed"
 	local primary_lan lan_ra_st lan_dv6_st lan_v6_on=0 oc_v4_hijack_ok=1 oc_v6_hijack_ok=1 ipv6_overall="off"
 	primary_lan="$(uci -q get ps5block.main.lan_iface | awk '{print $1}')"
@@ -3312,11 +3855,13 @@ EOF
 	case "$lan_ra_st" in ''|disabled|0|off|none) ;; *) lan_v6_on=1 ;; esac
 	case "$lan_dv6_st" in ''|disabled|0|off|none) ;; *) lan_v6_on=1 ;; esac
 
-	ssr_installed && ssr_inst=1
-	ssr_running && ssr_run=1
-	ssr_m="$(ssr_lan_mode)"
+	if ssr_installed; then
+		ssr_inst=1
+		ssr_running && ssr_run=1
+		[ "$ssr_run" = "1" ] && ssr_m="$(ssr_lan_mode)"
+	fi
 	for wip in $watch_ips; do
-		if ssr_ip_proxied "$wip"; then
+		if [ "$ssr_run" = "1" ] && ssr_ip_proxied "$wip"; then
 			ssr_proxied="${ssr_proxied:+$ssr_proxied }$wip"
 		fi
 		case "$(oc_console_route_state "$wip")" in
@@ -3335,12 +3880,16 @@ EOF
 			elif [ "$oc_dns_redir" = "2" ]; then
 				if [ "$dns_sink_act" = "1" ] && [ "$dns_sys_res" = "blocked" ]; then
 					oc_dns_coop="ok"
+				elif [ "$fast_mode" = "1" ] && [ "$dns_sink_act" = "1" ] && [ "$dns_sys_res" = "skipped" ]; then
+					oc_dns_coop="checking"
 				else
 					oc_dns_coop="bypass_risk"
 				fi
 			elif [ "$oc_dns_redir" = "1" ]; then
 				if { [ "$dns_sink_act" = "1" ] || [ "$dns_present" = "1" ]; } && [ "$dns_sys_res" = "blocked" ]; then
 					oc_dns_coop="ok"
+				elif [ "$fast_mode" = "1" ] && { [ "$dns_sink_act" = "1" ] || [ "$dns_present" = "1" ]; } && [ "$dns_sys_res" = "skipped" ]; then
+					oc_dns_coop="checking"
 				else
 					oc_dns_coop="check"
 				fi
@@ -3374,6 +3923,8 @@ EOF
 		ipv6_overall="ipv4_only"
 	elif [ "$v6_aaaa_res" = "blocked" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
 		ipv6_overall="ok"
+	elif [ "$fast_mode" = "1" ] && [ "$v6_aaaa_res" = "skipped" ] && [ "$dns_v6_active" = "1" ] && [ "$l3_v6_rule_loaded" = "1" ] && [ "$m6" -gt 0 ]; then
+		ipv6_overall="checking"
 	else
 		ipv6_overall="warn"
 	fi
@@ -3511,8 +4062,8 @@ EOF
 		if [ "$mode" = "ip" ] && [ "$lan_v6_on" = "1" ] && [ "$l3_v6_lan_shield" != "1" ]; then
 			json_add_string "" "ip_mode_ipv6_lan"
 		fi
-		[ "$(layer dns_block)" = "1" ] && [ "$dns_sink_act" != "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
-		[ "$(layer l3_block)" = "1" ] && [ "$applied" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_string "" "l3_empty"
+		[ "$dns_block_en" = "1" ] && [ "$dns_sink_act" != "1" ] && [ "$dns_present" != "1" ] && json_add_string "" "dns_missing"
+		[ "$l3_en" = "1" ] && [ "$applied" = "1" ] && [ "$((m4 + m6))" -eq 0 ] && json_add_string "" "l3_empty"
 		if [ "$jb_en" = "1" ]; then
 			[ "$jb_rt_ok" != "1" ] && json_add_string "" "jb_host_root_missing:$jb_rt"
 			[ "$jb_act" != "1" ] && [ "$jb_rt_ok" = "1" ] && json_add_string "" "jb_host_not_running"
@@ -3521,6 +4072,7 @@ EOF
 	fi
 	json_close_array
 
+	unset _CACHED_DHCP_STATIC _CACHED_KNOWN_CLIENTS _CACHED_DETECT_CONSOLES _CACHED_MANUAL_CONSOLES _CACHED_MAC_IP_MAP
 	json_dump
 }
 
@@ -3586,9 +4138,14 @@ pkg_manager_detect() {
 }
 
 pkg_tier_detect() {
-	local pm
+	local pm info_dir
 	pm="$(pkg_manager_detect)"
 	if [ "$pm" = "opkg" ]; then
+		info_dir="${PS5BLOCK_OPKG_INFO_DIR:-/usr/lib/opkg/info}"
+		if [ -d "$info_dir" ]; then
+			[ -f "$info_dir/luci-app-ps5block-core.control" ] && { echo core; return; }
+			[ -f "$info_dir/luci-app-ps5block.control" ] && { echo standard; return; }
+		fi
 		if opkg status luci-app-ps5block-core 2>/dev/null | grep -q 'Status:.*installed'; then
 			echo core
 			return
@@ -4727,7 +5284,7 @@ case "$cmd" in
 	pldmgr-post-jb)    pldmgr_post_jb "$1" "$2" ;;
 	extra-send)        with_lock extra_send_json "$1" "$2" ;;
 	status)        status_text ;;
-	status-json)   status_json ;;
+	status-json)   status_json "$1" ;;
 	diag-report)   diag_report ;;
 	diag-report-json) diag_report_json ;;
 	update-check)  update_check_json "$1" ;;
