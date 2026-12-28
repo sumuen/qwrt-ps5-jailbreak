@@ -32,7 +32,7 @@
 ## 3. 自动拉起 Payload Manager 与 `:8084` 双层防重复锁
 
 - **自动交接机制**：
-  - `13.60 Relapse`（`jb-host/www/relapse/src/main.js`）在启动 `elfldr`（`127.0.0.1:9021`）后等待 2.5 秒，通过浏览器顶层跳转 `http://127.0.0.1:9021/?uri=http://<路由器IP>:18080/relapse/payloads/pldmgr.elf` 拉起本地托管的官方 `Payload Manager v0.6.6`，进而自动执行 PS5 机内 `/data/pldmgr/autoload.txt`。
+  - `13.60 Relapse`（`jb-host/www/relapse/src/main.js`，内核/用户态引擎为 `ufm42/wobkot` + `ufm42/kexp`）在启动 `elfldr`（`127.0.0.1:9021`）后等待 2.5 秒，通过浏览器顶层跳转 `http://127.0.0.1:9021/?uri=http://<路由器IP>:18080/relapse/payloads/pldmgr.elf` 拉起本地托管的官方 `Payload Manager v0.6.6`，进而自动执行 PS5 机内 `/data/pldmgr/autoload.txt`。
   - `14.xx ElNino`（`jb-host/www/elnino/src/main.js`）采用同样机制自动交接至 `autoload.elf`（读 USB 或 `/data/ps5_autoloader/autoload.txt`，无清单回退 Payload Manager）。
   - 调试参数：URL 支持 `?noautoload=1`（跳过自动交接）、`?autoloaddelay=<ms>`（调整延迟）、`?forceautoload=1`（跳过 `:8084` 防重拉检查）。
 - **防重复加载双层锁**：

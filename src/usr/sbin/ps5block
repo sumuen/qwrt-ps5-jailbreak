@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.4"
+VERSION="2.3.5"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"

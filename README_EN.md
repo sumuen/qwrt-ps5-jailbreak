@@ -37,7 +37,7 @@ An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI p
 ## Features
 
 - **3-Layer Update Blocking & Auto Detection**: DNS + DoT/DoH + IPv4/IPv6 Sony CDN blocking with 45 official IEEE Sony OUI prefixes (including latest Slim/Pro models), IP mode for wireless repeaters, OpenClash coexistence, and QCA ECM offload flushing.
-- **Offline User's Guide Jailbreak**: Open **User's Guide** on your PS5 to jailbreak directly from the router — supports FW `≤ 13.60` (Relapse) and FW `14.00–14.42` (ElNino).
+- **Offline User's Guide Jailbreak**: Open **User's Guide** on your PS5 to jailbreak directly from the router — supports FW `≤ 13.60` (Relapse, ufm42/wobkot engine) and FW `14.00–14.42` (ElNino).
 - **Dual Payload Loading Modes**:
   - **Payload Manager (Default)**: Automatically hands off to bundled `Payload Manager v0.6.6` (or `autoload.elf` on 14.xx) to run your console's autoload list.
   - **Router Payload Folder**: Put `.elf` / `.bin` files in `/etc/ps5block/payloads/` via LuCI or SCP to auto-inject in natural order over HTTP with confirmed download receipts and cooldown protection — no USB stick needed.

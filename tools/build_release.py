@@ -37,6 +37,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
 
 RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.5": (
+        "越狱引擎升级：13.60 由停更的 ntfargo/Relapse-Exploit 换为 ufm42/wobkot（wobkot 用户态 + ufm42/kexp v1.1 + elfldr v0.28+），修复在 checking aio groups 卡死；新增上游停更门禁、首页推荐主卡居中防误触与 LuCI 五分页中文界面。",
+        "Jailbreak engine upgrade: 13.60 switches from unmaintained ntfargo/Relapse-Exploit to ufm42/wobkot (wobkot userland + ufm42/kexp v1.1 + elfldr v0.28+), fixing the hang at checking aio groups; adds upstream staleness gate, centered landing primary card anti-misclick guard, and 5-tab Chinese LuCI UI.",
+    ),
     "2.3.4": (
         "大幅优化 LuCI 首页秒开性能：首屏采用非阻塞快速快照 + 60 秒实测缓存，渲染后异步无感刷新实时端口与 DNS 自检；后端合并为单次 nft 读表、单遍纯 Shell 计数器聚合、并发 DNS 自检、客户端/证书/安装包档位缓存，彻底消除 ~150 次重复子进程开销。",
         "Major LuCI first-paint speedup: non-blocking fast snapshot with 60s probe/DNS cache plus immediate post-render background live refresh; backend consolidated to single nft table dump, zero-fork shell counter aggregation, parallel DNS self-checks, and client/TLS/package-tier memoization.",

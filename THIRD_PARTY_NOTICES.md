@@ -8,8 +8,9 @@
 | **HA-Elnino (static bundle base)** | [`gangouskhan/HA-Elnino`](https://github.com/gangouskhan/HA-Elnino) | `v0.5.2` (`UPSTREAM.json` / `ELNINO.json` / `UPSTREAM_MANIFEST.json`) | GPL-3.0 / MIT | `jb-host/` |
 | **ElNino (PS5 14.00–14.42 WebKit + kernel chain)** | [`BreadJS/elnino`](https://github.com/BreadJS/elnino) — BreadJS, Ascend, GK1899 & contributors | `main @ c8f63be` (merged PR #54 + PR #16; see `jb-host/ELNINO.json`) | GPL-3.0 | `jb-host/www/elnino/` (`LICENSE`) |
 | **ElNino Autoloader & Offline Media App (`ELNA00001`)** | [`eymenhuda/elnino-autoloader`](https://github.com/eymenhuda/elnino-autoloader) | `elnino-v1.0.6` (`autoload.elf` + `eymenhuda-elninoautoloader.elf`, SHA-256 `6769b9d98fea6404e05abab11ba4c0409256c0bb49d50ebb9fdc66578edeead7`) | GPL-3.0 | `jb-host/www/elnino/payloads/autoload.elf`, `jb-host/www/extras/eymenhuda-elninoautoloader.elf` |
-| **Relapse Exploit (PS5 ≤ 13.60)** | [`ntfargo/Relapse-Exploit`](https://github.com/ntfargo/Relapse-Exploit) — ntfargo, Sonic_Iso, Jordy, ufm42, TheFlow & contributors | `main @ dd8e4e0` (see `jb-host/UPSTREAM.json`) | MIT | `jb-host/www/relapse/` (`LICENSE`) |
-| **PS5 ELF Loader (`elfldr`)** | [`ps5-payload-dev/elfldr`](https://github.com/ps5-payload-dev/elfldr) — John Törnblom & contributors | `v0.28+` (`Dec 21 2026` build, HTTP `/?uri=` + CORS, FW `01.00–14.xx`) | GPL-3.0 | `jb-host/www/{elnino,relapse}/` |
+| **wobkot (PS5 ≤ 13.60 userland + kernel chain)** | [`ufm42/wobkot`](https://github.com/ufm42/wobkot) — ufm42 & contributors | `main @ 728f988` (see `jb-host/UPSTREAM.json`) | MIT | `jb-host/www/relapse/src/` (`LICENSE.wobkot`) |
+| **kexp (PS5 kernel payload)** | [`ufm42/kexp`](https://github.com/ufm42/kexp) | Release `v1.1` (`kexp.bin`, SHA-256 `2982fce1c71b342f44bd9f89cd1aa87155161685e4fad8c21c0d57752cafcb91`) | MIT | `jb-host/www/relapse/src/ps5/kexp.bin` |
+| **PS5 ELF Loader (`elfldr`)** | [`ps5-payload-dev/elfldr`](https://github.com/ps5-payload-dev/elfldr) — John Törnblom & contributors | `v0.28+` (`Dec 21 2026` build, HTTP `/?uri=` + CORS, FW `01.00–14.xx`) | GPL-3.0 | `jb-host/www/elnino/elfldr.elf`, `jb-host/www/relapse/src/ps5/elfldr.elf` |
 | **PS5 Payload Manager** | [`itsPLK/ps5-payload-manager`](https://github.com/itsPLK/ps5-payload-manager) | Official release `v0.6.6` (`pldmgr_v0.6.6.elf`, SHA-256 `43817f3d8bc7ab7fde0d38b042b16bd5593999ffca00cbcceef0d9efde087e43`) | GPL-3.0 | `jb-host/www/relapse/payloads/pldmgr.elf` |
 | **PS5 SysLang (`zh-Hans`)** | [`owendswang/ps5-syslang`](https://github.com/owendswang/ps5-syslang) | Official release `v0.3b` (`syslang-zh-Hans-v0.3b.elf`, FW ≤ 14.42, SHA-256 `03e5fd471735fd05d6774b64c0e3e133894787b4ce87df56d5be5e51141720de`) | MIT | `jb-host/www/extras/syslang-zh-Hans-v0.3b.elf` |
 | **PS5 FTP Server (`ftpsrv`)** | [`ps5-payload-dev/ftpsrv`](https://github.com/ps5-payload-dev/ftpsrv) — John Törnblom & contributors | Official release `v0.23` (`ftpsrv-ps5.elf`, SHA-256 `93a20d6279e41af4a3d7c5d19edfa7954711a30e6dee921f7a33f3e447ef2ab9`) | GPL-3.0 | `jb-host/www/extras/ftpsrv-ps5.elf` |
@@ -26,7 +27,7 @@ cd jb-host && sha256sum -c SHA256SUMS.txt
 
 ## Source Code Availability (GPL-3.0 Components)
 
-All prebuilt GPL-3.0 binaries bundled in `jb-host/www/` are unmodified official upstream release artifacts whose complete corresponding source code is publicly available at the upstream repository URLs linked in the table above. Modifications made to JS handoff logic (`jb-host/www/elnino/src/main.js` and `jb-host/www/relapse/src/main.js`) are shipped directly in readable source form inside this repository.
+All prebuilt GPL-3.0 binaries bundled in `jb-host/www/` are unmodified official upstream release artifacts whose complete corresponding source code is publicly available at the upstream repository URLs linked in the table above. Modifications made to JS handoff logic (`jb-host/www/elnino/src/main.js` and `jb-host/www/relapse/src/main.js`) are shipped directly in readable source form inside this repository. wobkot is MIT-licensed and kept byte-identical to upstream (`728f988`) except for the local `src/main.js` wrapper noted above.
 
 ## Acknowledgments
 

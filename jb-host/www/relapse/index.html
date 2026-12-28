@@ -1,22 +1,32 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <title>PS5-Relapse</title>
+  <title>PS5 Relapse (wobkot) — FW ≤ 13.60</title>
   <style>
     html, body {
+      height: 100%;
+      margin: 0;
       background: #060606;
-      color: #fff;
+    }
+    #console {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 20px;
+      font-size: 12px;
+      overflow: auto;
+      box-sizing: border-box;
+      font-family: 'Lucida Console', 'Courier New', 'Menlo', monospace;
+      background-color: #131416;
+      color: #c1c2c5;
+      white-space: pre-wrap;
     }
   </style>
 </head>
 <body>
-  <div id="console"></div>
-  <script src="./src/firmware.js"></script>
+  <pre id="console"></pre>
   <script src="./src/main.js"></script>
-  <script src="./src/rop.js"></script>
-  <script src="./src/utils/syscalls.js"></script>
-  <script type="module" src="./src/site.js"></script>
 </body>
 </html>
