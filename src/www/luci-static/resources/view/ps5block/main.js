@@ -521,10 +521,10 @@ return view.extend({
 			self.refreshUpdateCardDom();
 			self.updatePollTimer = setTimeout(function() { self.pollUpdateProgress(); }, 1500);
 		}).catch(function() {
-			/* Tolerate transient XHR drops while postinst reloads/restarts rpcd. */
+			/* Tolerate transient XHR drops while postinst reloads/restarts rpcd (up to ~20s). */
 			self.updateDisconnects++;
 			self.refreshUpdateCardDom();
-			if (self.updateDisconnects <= 4) {
+			if (self.updateDisconnects <= 10) {
 				self.updatePollTimer = setTimeout(function() { self.pollUpdateProgress(); }, 2000);
 			} else {
 				self.stopUpdatePolling();
@@ -630,7 +630,7 @@ return view.extend({
 			var barColor = runState === 'failed' ? STATE_COLORS.bad : (runState === 'done' ? STATE_COLORS.ok : STATE_COLORS.info);
 			var msgText = (runSt && runSt.message) || '';
 			if (self.updateDisconnects > 0 && isRunning)
-				msgText = _('Router rpcd is restarting during upgrade; reconnecting (%d/4)...').format(self.updateDisconnects);
+				msgText = _('Router rpcd is restarting during upgrade; reconnecting (%d/10)...').format(self.updateDisconnects);
 			body.push(E('div', { 'style': 'margin-top:10px' }, [
 				E('div', { 'style': 'font-size:.92em' }, [
 					E('strong', {}, msgText || runState),

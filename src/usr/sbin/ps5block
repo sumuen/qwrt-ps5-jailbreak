@@ -3366,11 +3366,24 @@ update_space_reqs() { # $1=tier $2=asset_size_bytes -> "<tmp_need_kb> <overlay_n
 	printf '%s %s\n' "$tmp_need" "$ov_need"
 }
 
-update_url_trusted() { # $1=url -> 0 iff URL starts with official GitHub Release download origin
-	case "$1" in
-		"${UPDATE_ALLOWED_DL_PREFIX}"*) return 0 ;;
+update_url_trusted() { # $1=url $2=expected_filename -> 0 iff URL matches official origin + <tag>/<exact_filename>
+	local url="$1" fname="$2" rest tag_part file_part
+	[ -n "$url" ] && [ -n "$fname" ] || return 1
+	case "$url" in
+		"${UPDATE_ALLOWED_DL_PREFIX}"*) rest="${url#"${UPDATE_ALLOWED_DL_PREFIX}"}" ;;
 		*) return 1 ;;
 	esac
+	# Reject path traversal, query strings, fragments, percent-encoding, backslashes, or whitespace
+	case "$rest" in
+		*..*|*\?*|*\#*|*%*|*\\*|*[[:space:]]*) return 1 ;;
+	esac
+	# Enforce exact <tag>/<expected_filename> with a single slash separator
+	tag_part="${rest%%/*}"
+	file_part="${rest#*/}"
+	[ "$tag_part" != "$rest" ] || return 1
+	[ "$file_part" = "$fname" ] || return 1
+	printf '%s\n' "$tag_part" | grep -Eq '^[A-Za-z0-9._-]+$' || return 1
+	[ "$tag_part" != "." ] && [ "$tag_part" != ".." ]
 }
 
 update_asset_filename_valid() { # $1=filename $2=tier $3=pkg_manager
@@ -3470,7 +3483,7 @@ update_check_json() { # [force]
 			elif ! printf '%s\n' "$a_sha" | grep -Eq '^[0-9a-f]{64}$'; then
 				rc=1
 				err="Release manifest has an invalid SHA-256 digest"
-			elif [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url"; then
+			elif [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url" "$a_name"; then
 				rc=1
 				err="Release manifest download URL failed origin verification"
 			fi
@@ -3629,7 +3642,7 @@ update_worker_run() {
 		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Invalid manifest" "Manifest SHA-256 format is invalid" "$started_at" "$(date +%s)"
 		return 1
 	fi
-	if [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url"; then
+	if [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url" "$a_name"; then
 		update_log_append "ERROR: untrusted download URL rejected: $a_url"
 		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Untrusted URL rejected" "Download URL does not match official repository origin" "$started_at" "$(date +%s)"
 		return 1
@@ -3751,10 +3764,15 @@ update_start_json() {
 	update_status_write "starting" 5 "" "$tier" "$pm" "" "Starting detached background update..." "" "$now" 0
 
 	# Detach into a new session with closed stdio so postinst's rpcd restart never kills the upgrade mid-flight.
+	# Priority: setsid -> BusyBox/OpenWrt start-stop-daemon (-m -p pidfile prevents false "already running" on /bin/sh) -> subshell fallback.
 	if command -v setsid >/dev/null 2>&1; then
 		setsid /bin/sh "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1 &
+	elif command -v start-stop-daemon >/dev/null 2>&1 && \
+		rm -f "$UPDATE_LOCK_DIR/ssd.pid" && \
+		start-stop-daemon -S -b -m -p "$UPDATE_LOCK_DIR/ssd.pid" -x /bin/sh -- "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1; then
+		:
 	else
-		( trap '' HUP TERM; /bin/sh "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1 ) &
+		( trap '' HUP PIPE TERM; /bin/sh "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1 ) &
 	fi
 
 	json_init
@@ -3992,7 +4010,13 @@ diag_listener_lines() {
 		}')"
 	fi
 	if [ -n "$raw" ]; then
-		printf '%s\n' "$raw" | sort -u | head -n 10
+		printf '%s\n' "$raw" | sanitize_diag_text | sort -u | awk '
+			/:5553 / { hi[++nh] = $0; next }
+			{ lo[++nl] = $0 }
+			END {
+				for (i = 1; i <= nh; i++) print hi[i]
+				for (i = 1; i <= nl; i++) print lo[i]
+			}' | head -n 16
 	else
 		echo "none_detected"
 	fi
@@ -4066,9 +4090,28 @@ diag_nft_chain_rules() { # $1=nft_table_dump $2=chain_name
 		in_c && /comment "/ {
 			c = $0; sub(/.*comment "/, "", c); sub(/".*/, "", c)
 			p = 0; if (match($0, /packets [0-9]+/)) p = substr($0, RSTART + 8, RLENGTH - 8)
-			out = out (out ? " " : "") c "(" p ")"
+			if (out != "") out = out " "
+			out = out c "(" p ")"
 		}
 		END { print (out != "" ? out : "none") }'
+}
+
+diag_nft_set_strings() { # $1=nft_table_dump $2=set_name -> comma-separated quoted set elements (or "0")
+	printf '%s\n' "$1" | awk -v sn="$2" '
+		$1 == "set" && $2 == sn { in_s = 1; next }
+		in_s && /^[[:space:]]*\}/ { in_s = 0; next }
+		in_s && /elements =/ { in_e = 1 }
+		in_s && in_e {
+			line = $0
+			while (match(line, /"[^"]+"/)) {
+				v = substr(line, RSTART + 1, RLENGTH - 2)
+				if (out != "") out = out ","
+				out = out v
+				line = substr(line, RSTART + RLENGTH)
+			}
+			if ($0 ~ /\}/) in_e = 0
+		}
+		END { print (out != "" ? out : "0") }'
 }
 
 diag_report() {
@@ -4183,7 +4226,7 @@ EOF
 
 	nft_dump="$(nft list table inet "$TABLE" 2>/dev/null || true)"
 	if [ -n "$nft_dump" ]; then
-		set_summary="lan_if=$(set_count lan_if) consoles=$(set_count consoles) console_ips=$(set_count console_ips) repeater=$(set_count repeater_macs) jb_ips=$(set_count jb_router_ips) doh4=$(set_count doh4) doh6=$(set_count doh6) upd4=$(set_count upd4) upd6=$(set_count upd6)"
+		set_summary="lan_if=$(diag_nft_set_strings "$nft_dump" lan_if) consoles=$(set_count consoles) console_ips=$(set_count console_ips) repeater=$(set_count repeater_macs) jb_ips=$(set_count jb_router_ips) doh4=$(set_count doh4) doh6=$(set_count doh6) upd4=$(set_count upd4) upd6=$(set_count upd6)"
 	else
 		set_summary="table_not_loaded"
 	fi

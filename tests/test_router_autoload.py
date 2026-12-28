@@ -2013,6 +2013,7 @@ class TestFrontendAndUiContracts(unittest.TestCase):
         self.assertIn("update_start", write_methods)
         self.assertNotIn("update_start", read_methods)
         self.assertIn('"update_start": {}', rpcd_src)
+        self.assertIn("/usr/sbin/ps5block update-start || true", rpcd_src)
 
         for token in (
             "method: 'diag_report'",
@@ -2025,7 +2026,7 @@ class TestFrontendAndUiContracts(unittest.TestCase):
             "Export Sanitized Diagnostics",
             "update_auto_check",
             "update_mirror_prefix",
-            "updateDisconnects",
+            "updateDisconnects <= 10",
             "Reload Page",
         ):
             self.assertIn(token, luci_src, f"LuCI main.js missing v2.3.2 token {token!r}")
@@ -2255,7 +2256,7 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             '  "list chain inet fw4 dstnat")\n'
             '    printf "chain dstnat {\\n  meta nfproto ipv4 udp dport 53 counter packets 20 bytes 1600 redirect to :53 comment \\"OpenClash DNS Hijack\\"\\n  ip6 nexthdr udp udp dport 53 counter packets 10 bytes 800 redirect to :53 comment \\"OpenClash DNS Hijack\\"\\n}\\n" ;;\n'
             '  "list table inet ps5block")\n'
-            '    printf "table inet ps5block {\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 counter packets 12 bytes 960 redirect to :5553 comment \\"force_dns\\"\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 7 bytes 560 redirect to :53 comment \\"force_dns_v6_lan\\"\\n  }\\n  chain block {\\n    iifname @lan_if ip daddr @upd4 counter packets 3 bytes 180 drop comment \\"l3_v4\\"\\n    iifname @lan_if ip6 daddr @upd6 counter packets 4 bytes 320 drop comment \\"l3_v6_lan\\"\\n  }\\n  chain forward_guard {\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 0 bytes 0 drop comment \\"force_dns_v6_lan_leak\\"\\n  }\\n}\\n" ;;\n'
+            '    printf "table inet ps5block {\\n  set lan_if {\\n    type ifname\\n    elements = { \\"br-lan\\" }\\n  }\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 counter packets 12 bytes 960 redirect to :5553 comment \\"force_dns\\"\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 7 bytes 560 redirect to :53 comment \\"force_dns_v6_lan\\"\\n  }\\n  chain block {\\n    iifname @lan_if ip daddr @upd4 counter packets 3 bytes 180 drop comment \\"l3_v4\\"\\n    iifname @lan_if ip6 daddr @upd6 counter packets 4 bytes 320 drop comment \\"l3_v6_lan\\"\\n  }\\n  chain forward_guard {\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 0 bytes 0 drop comment \\"force_dns_v6_lan_leak\\"\\n  }\\n}\\n" ;;\n'
             '  "list set inet ps5block upd6") printf "set upd6 {\\n  elements = { 2600:1408::1, 2600:1408::2 }\\n}\\n" ;;\n'
             '  "list set inet ps5block upd4") printf "set upd4 {\\n  elements = { 203.0.113.9, 198.51.100.7 }\\n}\\n" ;;\n'
             '  "list set inet ps5block doh4"|"list set inet ps5block doh6") printf "set d {\\n  elements = { 1.1.1.1 }\\n}\\n" ;;\n'
@@ -2274,9 +2275,12 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
         self.write_mock_bin(
             "ss",
             "#!/bin/sh\n"
+            'for n in 1 2 3 4 5 6 7 8 9 10 11 12; do\n'
+            '  printf "tcp LISTEN 0 32 [240e:390:abcd:%04x::1]:53 [::]:* users:((\\"dnsmasq\\",pid=100,fd=6))\\n" "$n"\n'
+            "done\n"
             'printf "udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=5))\\n"\n'
+            'printf "tcp LISTEN 0 32 192.168.3.1:5553 0.0.0.0:* users:((\\"dnsmasq\\",pid=200,fd=4))\\n"\n'
             'printf "udp UNCONN 0 0 192.168.3.1:5553 0.0.0.0:* users:((\\"dnsmasq\\",pid=200,fd=5))\\n"\n'
-            'printf "tcp LISTEN 0 32 [240e:390:abcd:1234::1]:53 [::]:* users:((\\"dnsmasq\\",pid=100,fd=6))\\n"\n'
             'printf "tcp LISTEN 0 32 203.0.113.45:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=7))\\n"\n',
         )
         self.write_mock_bin(
@@ -2345,7 +2349,12 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "MosDNS=",
             "b4:1f:4d:xx:xx:xx",
             "192.168.3.110",
-            "192.168.3.1:5553",
+            "tcp 192.168.3.1:5553 (dnsmasq)",
+            "udp 192.168.3.1:5553 (dnsmasq)",
+            "lan_if=br-lan",
+            "nft chain dns_redirect: force_dns(12) force_dns_v6_lan(7)",
+            "nft chain block: l3_v4(3) l3_v6_lan(4)",
+            "nft chain forward_guard: force_dns_v6_lan_leak(0)",
             "fe80::1",
             "fd12:3456::1",
             "14:25:03",
@@ -2354,6 +2363,12 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "<PUBLIC_V6>",
         ):
             self.assertIn(must_have, report, f"Missing expected content in diag-report: {must_have!r}")
+
+        self.assertNotIn("lan_if=0", report)
+        # 12 duplicate public IPv6 :53 listeners must deduplicate to a single line and NEVER truncate :5553
+        self.assertEqual(report.count("tcp [<PUBLIC_V6>]:53 (dnsmasq)"), 1)
+        self.assertLess(report.index("192.168.3.1:5553"), report.index("0.0.0.0:53"))
+        self.assertNotIn("awk:", proc_json.stderr)
 
         # Strict privacy: ZERO public IPs, full MACs, or non-PS5 DHCP clients leaked
         for forbidden in (
@@ -2390,9 +2405,13 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(bb_proc.returncode, 0, bb_proc.stderr)
+            self.assertNotIn("awk:", bb_proc.stderr)
             bb_report = json.loads(bb_proc.stdout)["report"]
             self.assertIn("<PUBLIC_V4>", bb_report)
             self.assertIn("<PUBLIC_V6>", bb_report)
+            self.assertIn("lan_if=br-lan", bb_report)
+            self.assertIn("nft chain dns_redirect: force_dns(12) force_dns_v6_lan(7)", bb_report)
+            self.assertIn("udp 192.168.3.1:5553 (dnsmasq)", bb_report)
             self.assertIn("b4:1f:4d:xx:xx:xx", bb_report)
             for forbidden in ("203.0.113.45", "100.64.12.34", "240e:390", "2001:0db8", "AA:BB:CC", "44:55:66", "my-secret-laptop"):
                 self.assertNotIn(forbidden, bb_report, f"BusyBox awk leaked sensitive token: {forbidden!r}")
@@ -2436,7 +2455,7 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             "pkg_hits": 0,
             "mirror_hits": 0,
             "tamper_sha": False,
-            "evil_url": False,
+            "evil_url_mode": "",
         }
 
         class MockReleaseHandler(BaseHTTPRequestHandler):
@@ -2445,7 +2464,18 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
 
             def do_GET(self) -> None:
                 base_url = f"http://127.0.0.1:{self.server.server_port}"
-                dl_prefix = "https://evil.invalid/download/" if state_srv["evil_url"] else f"{base_url}/releases/download/v2.4.0/"
+                dl_prefix = f"{base_url}/releases/download/v2.4.0/"
+                core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk"
+                if state_srv["evil_url_mode"] == "origin":
+                    core_ipk_url = "https://evil.invalid/download/v2.4.0/luci-app-ps5block-core_2.4.0-r1_all.ipk"
+                elif state_srv["evil_url_mode"] == "traversal":
+                    core_ipk_url = f"{base_url}/releases/download/v2.4.0/../../../../evil/repo/releases/download/v1/backdoor.ipk"
+                elif state_srv["evil_url_mode"] == "filename_mismatch":
+                    core_ipk_url = f"{dl_prefix}other-package_2.4.0-r1_all.ipk"
+                elif state_srv["evil_url_mode"] == "query":
+                    core_ipk_url = f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk?redirect=evil"
+                elif state_srv["evil_url_mode"] == "encoded":
+                    core_ipk_url = f"{base_url}/releases/download/v2.4.0/%2e%2e/luci-app-ps5block-core_2.4.0-r1_all.ipk"
                 if self.path == "/release-manifest.json":
                     state_srv["manifest_hits"] += 1
                     bad_sha = "0" * 64
@@ -2470,7 +2500,7 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
                                 "filename": "luci-app-ps5block-core_2.4.0-r1_all.ipk",
                                 "size": len(pkg_core_ipk),
                                 "sha256": hashlib.sha256(pkg_core_ipk).hexdigest(),
-                                "github_url": f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk",
+                                "github_url": core_ipk_url,
                             },
                             "standard_apk": {
                                 "filename": "luci-app-ps5block-2.4.0-r1.apk",
@@ -2587,13 +2617,14 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             self.assertFalse(d3["cached"])
             self.assertEqual(state_srv["manifest_hits"], 2)
 
-            # 3. Untrusted download URL origin in manifest must be rejected
-            state_srv["evil_url"] = True
-            chk_evil = self.run_ps5block("update-check", "force", extra_env=common_env)
-            d_evil = json.loads(chk_evil.stdout)
-            self.assertEqual(d_evil["result"], 1)
-            self.assertIn("origin", d_evil["error"])
-            state_srv["evil_url"] = False
+            # 3. Untrusted origin, path traversal (..), filename mismatch, query string, and %-encoding must ALL be rejected
+            for mode in ("origin", "traversal", "filename_mismatch", "query", "encoded"):
+                state_srv["evil_url_mode"] = mode
+                chk_evil = self.run_ps5block("update-check", "force", extra_env=common_env)
+                d_evil = json.loads(chk_evil.stdout)
+                self.assertEqual(d_evil["result"], 1, f"Evil URL mode {mode!r} was not rejected!")
+                self.assertIn("origin", d_evil["error"])
+            state_srv["evil_url_mode"] = ""
 
             # 4. Switch to standard tier + test SHA-256 mismatch strictly aborts without calling opkg
             tier_mode_file.write_text("standard", encoding="utf-8")
@@ -2717,6 +2748,52 @@ class TestDiagReportAndSelfUpdate(unittest.TestCase):
             self.assertEqual(chk_wg.returncode, 0, chk_wg.stderr)
             self.assertEqual(json.loads(chk_wg.stdout)["result"], 0)
             self.assertTrue(wg_log.exists(), "wget fallback should have been invoked when curl and uclient-fetch are absent")
+
+            # 8. QWRT start-stop-daemon detach fallback (no setsid in PATH) must pass -S -b -m -p <lock>/ssd.pid
+            ssd_dir = self.base / "ssd-bin"
+            ssd_dir.mkdir()
+            for tool in ("awk", "sed", "grep", "tr", "head", "tail", "cat", "rm", "mv", "mkdir", "date", "sha256sum", "base64", "python3", "readlink", "curl", "dirname", "sleep"):
+                found = shutil.which(tool)
+                if found:
+                    (ssd_dir / tool).symlink_to(found)
+            for m in self.mock_bin.iterdir():
+                if m.name == "apk":
+                    continue
+                dst = ssd_dir / m.name
+                if dst.exists() or dst.is_symlink():
+                    dst.unlink()
+                dst.symlink_to(m)
+            ssd_log = self.base / "ssd.log"
+            ssd_bin = ssd_dir / "start-stop-daemon"
+            ssd_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, subprocess, sys\n"
+                f"open('{ssd_log}', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "args = sys.argv[1:]\n"
+                "sep = args.index('--')\n"
+                "exec_bin = args[args.index('-x') + 1]\n"
+                "pid_file = args[args.index('-p') + 1]\n"
+                "p = subprocess.Popen([exec_bin] + args[sep + 1:], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "open(pid_file, 'w').write(str(p.pid) + '\\n')\n",
+                encoding="utf-8",
+            )
+            ssd_bin.chmod(ssd_bin.stat().st_mode | stat.S_IXUSR)
+            opkg_delay_file.write_text("0", encoding="utf-8")
+            self.write_uci_kv({})
+            st_ssd = self.run_ps5block("update-start", extra_env=common_env, path_override=str(ssd_dir))
+            self.assertEqual(st_ssd.returncode, 0, st_ssd.stderr)
+            self.assertEqual(json.loads(st_ssd.stdout)["status"], "started")
+            final_ssd = {}
+            for _ in range(50):
+                time.sleep(0.1)
+                final_ssd = json.loads(self.run_ps5block("update-status", extra_env=common_env, path_override=str(ssd_dir)).stdout)
+                if final_ssd["state"] in ("done", "failed"):
+                    break
+            self.assertEqual(final_ssd["state"], "done", final_ssd)
+            ssd_cmdline = ssd_log.read_text(encoding="utf-8")
+            self.assertIn("-S -b -m -p", ssd_cmdline)
+            self.assertIn("ssd.pid -x /bin/sh --", ssd_cmdline)
+            self.assertFalse(self.lock_dir.exists())
         finally:
             srv.shutdown()
             srv.server_close()

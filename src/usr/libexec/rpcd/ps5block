@@ -31,7 +31,8 @@ call)
 		;;
 	update_start)
 		# Intentionally accepts zero parameters from frontend: download URL & SHA-256 come strictly from whitelisted manifests.
-		/usr/sbin/ps5block update-start
+		# Always exit 0 so OpenWrt rpcd forwards busy/unsupported JSON payloads to LuCI instead of UBUS_STATUS_UNKNOWN_ERROR.
+		/usr/sbin/ps5block update-start || true
 		;;
 	update_status)
 		/usr/sbin/ps5block update-status

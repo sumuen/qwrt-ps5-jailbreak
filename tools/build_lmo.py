@@ -779,8 +779,8 @@ NEW_ZH = {
     "Matched package: ": "匹配安装包：",
     "Space OK": "空间充足",
     "Low disk space": "剩余空间不足",
-    "Router rpcd is restarting during upgrade; reconnecting (%d/4)...":
-        "安装脚本正在重载路由器 rpcd，自动重连中（%d/4）...",
+    "Router rpcd is restarting during upgrade; reconnecting (%d/10)...":
+        "安装脚本正在重载路由器 rpcd，自动重连中（%d/10）...",
     "Check for Updates": "检查更新",
     "Upgrade Now": "一键后台更新",
     "Reload Page": "强制刷新页面",
