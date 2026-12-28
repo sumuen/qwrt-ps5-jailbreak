@@ -9,10 +9,10 @@
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;min-height:100vh;background:#0b0e14;color:#f1f5fb;font:20px/1.5 -apple-system,"Segoe UI","Noto Sans SC",Arial,sans-serif;-webkit-font-smoothing:antialiased}
 body{display:flex;flex-direction:column;justify-content:space-between}
-.shell{width:100%;max-width:1440px;margin:0 auto;padding:44px 72px 28px;flex:1;display:flex;flex-direction:column}
+.shell{width:100%;max-width:1440px;margin:0 auto;padding:clamp(20px,6.5vh,72px) clamp(24px,5vw,72px) 22px;flex:1;display:flex;flex-direction:column}
 
 /* Top PS5 System Bar */
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-bottom:24px;border-bottom:1px solid #1e2736;flex-wrap:wrap}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;padding-bottom:16px;border-bottom:1px solid #1e2736;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:16px}
 .ps-shapes{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:#141a25;border:1px solid #263247}
 .ps-shapes svg{width:16px;height:16px;display:block}
@@ -29,18 +29,25 @@ button.lang-btn:hover,button.lang-btn:focus{outline:3px solid #ffffff;outline-of
 .pill.state-active .dot{background:#22c55e}
 
 /* Hero Section */
-.hero{padding:36px 0 28px}
-.hero h1{margin:0 0 10px;font-size:48px;font-weight:600;letter-spacing:-.015em;line-height:1.15;color:#ffffff}
-.hero .sub{margin:0;font-size:21px;color:#94a3b8;min-height:1.5em}
+.hero{padding:clamp(14px,4vh,46px) 0 clamp(14px,3.2vh,34px);text-align:center}
+.hero h1{margin:0 0 8px;font-size:clamp(32px,3.8vw,44px);font-weight:600;letter-spacing:-.015em;line-height:1.15;color:#ffffff}
+.hero .sub{margin:0 auto;max-width:920px;font-size:19px;color:#94a3b8;min-height:1.5em}
 
 /* Status Banner (Active Jailbreak) */
-.banner-ok{display:flex;align-items:center;gap:16px;padding:18px 24px;margin:0 0 28px;border-radius:16px;background:#0f2419;border:1px solid #227a48;color:#dcfce7;font-size:18px;font-weight:500}
+.banner-ok{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px 22px;margin:0 auto 20px;max-width:960px;width:100%;border-radius:16px;background:#0f2419;border:1px solid #227a48;color:#dcfce7;font-size:17px;font-weight:500}
 .banner-ok svg{width:24px;height:24px;flex:0 0 auto;color:#4ade80}
 .banner-ok strong{color:#ffffff;font-weight:600}
 
-/* PS5 Card Grid */
-.grid{display:flex;flex-wrap:wrap;gap:22px;margin:0 0 28px}
-a.tile{position:relative;flex:1 1 380px;min-width:340px;max-width:640px;display:flex;flex-direction:column;justify-content:space-between;min-height:196px;padding:26px 28px 22px;border-radius:18px;background:#141a25;border:2px solid #242f42;color:#f1f5fb;text-decoration:none}
+/* Primary Stage: Centered directly under PS5 browser default screen-center pointer (50vw, 50vh) */
+.primary-stage{display:flex;justify-content:center;align-items:stretch;width:100%;margin:0 auto 24px}
+.primary-stage a.tile{flex:0 1 760px;width:100%;max-width:760px;min-height:clamp(236px,34vh,340px);padding:28px 32px 24px}
+.primary-stage a.tile .tile-title{font-size:30px}
+.primary-stage a.tile .tile-desc{font-size:17px}
+.primary-stage a.tile .tile-action{font-size:16px}
+
+/* Secondary Card Grid */
+.grid{display:flex;flex-wrap:wrap;justify-content:center;gap:20px;margin:0 0 24px}
+a.tile{position:relative;flex:1 1 320px;min-width:290px;max-width:440px;display:flex;flex-direction:column;justify-content:space-between;min-height:176px;padding:22px 24px 18px;border-radius:18px;background:#141a25;border:2px solid #242f42;color:#f1f5fb;text-decoration:none}
 a.tile:focus,a.tile:hover{outline:3px solid #ffffff;outline-offset:4px;background:#1b2434;border-color:#3b82f6}
 
 /* Primary Recommended Tile (PS5 Signature Blue) */
@@ -130,7 +137,9 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
     <div id="banner-text"><strong>检测到 Payload Manager (:8084) 已在线</strong> — 当前主机已完成越狱，无需重复操作，按 PS 键返回主界面或直接打开控制台管理插件。</div>
   </div>
 
-  <section class="grid">
+  <section class="primary-stage" id="primary-stage" aria-label="Recommended entry"></section>
+
+  <section class="grid" id="secondary-grid">
     <a class="tile ok-primary" id="btn-open-pm" href="http://127.0.0.1:8084/" hidden>
       <div>
         <div class="tile-head">
@@ -302,8 +311,10 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       statusActive: function(v){ return (v ? ("PS5 固件 " + v + " · ") : "") + "Payload Manager 正在后台运行，已自动锁定越狱按钮防误触。"; },
       armedDesc: "当前主机已越狱！再次按 × 键强制进入，按 ○ 键取消（跳转前仍会自动跳过重复拉起 Payload Manager）。",
       armedAct: "× 强制进入 · ○ 取消",
+      mismatchDesc: function(v){ return "当前主机固件为 " + v + "，与该入口不匹配！为避免误触污染浏览器状态，再次按 × 才会强制进入，按 ○ 取消。"; },
+      mismatchAct: "× 强制进入（不匹配） · ○ 取消",
       hint: "路由器纯本地静态托管，全程无需外网。已内置双层防重复加载锁：打开本页与越狱跳转前均会自动检测本机 :8084 状态，防止已越狱主机二次拉起自启插件。",
-      kDpad: "方向键",
+      kDpad: "左摇杆 / 方向键",
       lDpad: "切换卡片",
       lLr: "快速翻选",
       lCross: "确认启动",
@@ -367,8 +378,10 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       statusActive: function(v){ return (v ? ("PS5 FW " + v + " · ") : "") + "Payload Manager is already online; exploit tiles are guarded against accidental relaunch."; },
       armedDesc: "Console is already jailbroken! Press × again to force launch, or ○ to cancel (duplicate Payload Manager launch is still skipped).",
       armedAct: "× Force Launch · ○ Cancel",
+      mismatchDesc: function(v){ return "Detected firmware " + v + " does not match this tile. Press × again only if you really want to force open it, or ○ to cancel."; },
+      mismatchAct: "× Force Open (Mismatch) · ○ Cancel",
       hint: "Hosted 100% offline on your QWRT router with zero internet required. Built-in dual :8084 guard prevents duplicate jailbreak/autoload launches.",
-      kDpad: "D-Pad",
+      kDpad: "Left Stick / D-Pad",
       lDpad: "Select Tile",
       lLr: "Quick Switch",
       lCross: "Confirm",
@@ -401,12 +414,29 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   var elBannerText = document.getElementById("banner-text");
   var btnLang = document.getElementById("btn-lang");
 
+  var elPrimaryStage = document.getElementById("primary-stage");
+  var elSecondaryGrid = document.getElementById("secondary-grid");
   var bOpenPm = document.getElementById("btn-open-pm");
   var bEl = document.getElementById("btn-elnino");
   var bAu = document.getElementById("btn-autoload");
   var bRe = document.getElementById("btn-relapse");
   var bPm = document.getElementById("btn-pldmgr");
   var bRouterInj = document.getElementById("btn-router-inject");
+  var canonicalTiles = [bOpenPm, bRe, bEl, bRouterInj, bPm, bAu];
+  var primaryTile = null;
+
+  function placePrimaryTile(target) {
+    primaryTile = target || null;
+    if (!elPrimaryStage || !elSecondaryGrid) return;
+    if (primaryTile) {
+      elPrimaryStage.appendChild(primaryTile);
+    }
+    canonicalTiles.forEach(function(tile) {
+      if (tile && tile !== primaryTile) {
+        elSecondaryGrid.appendChild(tile);
+      }
+    });
+  }
 
   var pldmgrUrl = new URL("/relapse/payloads/pldmgr.elf", window.location.origin).href;
   bPm.href = "http://127.0.0.1:9021/?uri=" + encodeURIComponent(pldmgrUrl);
@@ -506,15 +536,20 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
 
     if (isActive) {
       elStatus.textContent = t.statusActive(fw);
-      [bEl, bRe, bPm, bAu].forEach(function(btn) {
-        if (btn.getAttribute("data-armed") === "1") {
-          var d = btn.querySelector(".tile-desc");
-          var a = btn.querySelector(".act-label");
-          if (d) d.textContent = t.armedDesc;
-          if (a) a.textContent = t.armedAct;
-        }
-      });
     }
+    [bEl, bRe, bPm, bAu].forEach(function(btn) {
+      if (btn.getAttribute("data-armed") === "1") {
+        var d = btn.querySelector(".tile-desc");
+        var a = btn.querySelector(".act-label");
+        if (d) d.textContent = t.armedDesc;
+        if (a) a.textContent = t.armedAct;
+      } else if (btn.getAttribute("data-mismatch-armed") === "1") {
+        var md = btn.querySelector(".tile-desc");
+        var ma = btn.querySelector(".act-label");
+        if (md) md.textContent = t.mismatchDesc(fw || "?");
+        if (ma) ma.textContent = t.mismatchAct;
+      }
+    });
   }
 
   function toggleLanguage() {
@@ -526,8 +561,12 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   btnLang.addEventListener("click", toggleLanguage);
 
   function visibleTiles() {
-    var all = [bOpenPm, bRe, bEl, bRouterInj, bPm, bAu];
-    return all.filter(function(el) { return el && !el.hidden; });
+    var ordered = [];
+    if (primaryTile && !primaryTile.hidden) ordered.push(primaryTile);
+    canonicalTiles.forEach(function(el) {
+      if (el && !el.hidden && el !== primaryTile) ordered.push(el);
+    });
+    return ordered;
   }
 
   function focusTile(el) {
@@ -537,11 +576,20 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
   }
 
   function disarmTile(btn) {
-    if (!btn || btn.getAttribute("data-armed") !== "1") return false;
-    btn.removeAttribute("data-armed");
-    btn.classList.remove("armed");
-    btn.classList.add("guarded");
-    return true;
+    var changed = false;
+    if (btn && btn.getAttribute("data-armed") === "1") {
+      btn.removeAttribute("data-armed");
+      btn.classList.remove("armed");
+      btn.classList.add("guarded");
+      changed = true;
+    }
+    if (btn && btn.getAttribute("data-mismatch-armed") === "1") {
+      btn.removeAttribute("data-mismatch-armed");
+      btn.classList.remove("armed");
+      btn.classList.add("guarded");
+      changed = true;
+    }
+    return changed;
   }
 
   function disarmAll() {
@@ -691,10 +739,28 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
     }
   }
 
+  function armMismatchTile(btn) {
+    if (!btn || btn.getAttribute("data-mismatch-bound") === "1") return;
+    btn.setAttribute("data-mismatch-bound", "1");
+    btn.classList.remove("primary");
+    btn.classList.add("guarded");
+    btn.addEventListener("click", function(ev) {
+      if (isActive) return;
+      if (btn.getAttribute("data-mismatch-armed") === "1") return;
+      ev.preventDefault();
+      disarmAll();
+      btn.setAttribute("data-mismatch-armed", "1");
+      btn.classList.remove("guarded");
+      btn.classList.add("armed");
+      applyLanguage();
+    });
+  }
+
   function setInitialLayout() {
     if (mode === "elnino") {
       bRe.hidden = true;
       bEl.classList.add("primary");
+      placePrimaryTile(bEl);
       applyLanguage();
       focusTile(bEl);
       return;
@@ -703,19 +769,26 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       bEl.hidden = true;
       bAu.hidden = true;
       bRe.classList.add("primary");
+      placePrimaryTile(bRe);
       applyLanguage();
       focusTile(bRe);
       return;
     }
     if (fw14.indexOf(fw) !== -1) {
       bEl.classList.add("primary");
+      placePrimaryTile(bEl);
+      armMismatchTile(bRe);
       applyLanguage();
       focusTile(bEl);
     } else if (fw && parseFloat(fw) <= 13.60) {
       bRe.classList.add("primary");
+      placePrimaryTile(bRe);
+      armMismatchTile(bEl);
+      armMismatchTile(bAu);
       applyLanguage();
       focusTile(bRe);
     } else {
+      placePrimaryTile(bRe);
       applyLanguage();
       focusTile(bRe);
     }
@@ -779,6 +852,7 @@ a.tile.ok-primary .tile-action{border-top-color:#cbd5e1}
       isActive = true;
       elBanner.hidden = false;
       bOpenPm.hidden = false;
+      placePrimaryTile(bOpenPm);
       elPillState.classList.remove("state-idle");
       elPillState.classList.add("state-active");
       [bEl, bRe, bPm, bAu].forEach(armGuardTile);

@@ -332,6 +332,11 @@ def main() -> None:
     parser.add_argument("--out-dir", default=str(DIST_DIR), help="Output directory for built artifacts")
     parser.add_argument("--notes-zh", default="", help="Optional Chinese summary for release-manifest.json")
     parser.add_argument("--notes-en", default="", help="Optional English summary for release-manifest.json")
+    parser.add_argument(
+        "--check-upstreams",
+        action="store_true",
+        help="Run live online tools/check_upstream.py check before packaging (blocks on DRIFT/STALE)",
+    )
     args = parser.parse_args()
 
     pkg_name = parse_makefile_var("PKG_NAME")
@@ -346,6 +351,9 @@ def main() -> None:
     published_at = datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     subprocess.run(["python3", str(REPO_ROOT / "tools/build_lmo.py")], check=True)
+    subprocess.run(["python3", str(REPO_ROOT / "tools/check_upstream.py"), "verify"], check=True)
+    if args.check_upstreams:
+        subprocess.run(["python3", str(REPO_ROOT / "tools/check_upstream.py"), "check"], check=True)
     subprocess.run(["sha256sum", "-c", "SHA256SUMS.txt"], cwd=JB_DIR, check=True, stdout=subprocess.DEVNULL)
 
     out_dir = Path(args.out_dir)

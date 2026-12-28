@@ -11,6 +11,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -24,6 +25,40 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / "jb-host" / "UPSTREAM_MANIFEST.json"
+# Commit-tracked exploit repos move fast; >60d silence usually means the community moved to a successor.
+DEFAULT_COMMIT_STALE_DAYS = 60
+DEFAULT_RELEASE_STALE_DAYS = 180
+
+
+def parse_iso_utc(raw_timestamp: str) -> datetime | None:
+    cleaned = raw_timestamp.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def resolve_stale_threshold_days(
+    comp: dict[str, Any], override_days: int | None = None
+) -> int:
+    manifest_override = comp.get("stale_after_days")
+    if isinstance(manifest_override, int) and not isinstance(manifest_override, bool):
+        return max(manifest_override, 0)
+    track = comp.get("track", "")
+    if override_days is not None and track in ("commit", "release", "release_and_commit"):
+        return max(override_days, 0)
+    if track in ("commit", "release_and_commit"):
+        return DEFAULT_COMMIT_STALE_DAYS
+    if track == "release":
+        return DEFAULT_RELEASE_STALE_DAYS
+    return 0
 
 
 def sha256_path(file_path: Path) -> str:
@@ -127,9 +162,17 @@ def parse_wireshark_manuf_ouis(manuf_text: str, vendor_match: str) -> set[str]:
     return found
 
 
-def inspect_upstream_component(comp: dict[str, Any], token: str) -> dict[str, Any]:
+def inspect_upstream_component(
+    comp: dict[str, Any],
+    token: str,
+    *,
+    reference_time: datetime | None = None,
+    stale_days_override: int | None = None,
+) -> dict[str, Any]:
     repo = comp["repo"]
     track = comp["track"]
+    stale_threshold = resolve_stale_threshold_days(comp, override_days=stale_days_override)
+    now_utc = reference_time or datetime.now(timezone.utc)
     entry: dict[str, Any] = {
         "id": comp["id"],
         "label": comp["label"],
@@ -142,6 +185,9 @@ def inspect_upstream_component(comp: dict[str, Any], token: str) -> dict[str, An
         "latest_commit_message": "",
         "latest_published_at": "",
         "drifted": False,
+        "stale_after_days": stale_threshold,
+        "age_days": None,
+        "stale": False,
         "error": None,
     }
 
@@ -200,6 +246,13 @@ def inspect_upstream_component(comp: dict[str, Any], token: str) -> dict[str, An
         except Exception as exc:  # noqa: BLE001
             entry["error"] = f"commit error: {exc}"
 
+    published_dt = parse_iso_utc(entry["latest_published_at"])
+    if published_dt is not None:
+        age_days = max(0, int((now_utc - published_dt).total_seconds() // 86400))
+        entry["age_days"] = age_days
+        if stale_threshold > 0 and age_days >= stale_threshold:
+            entry["stale"] = True
+
     return entry
 
 
@@ -217,12 +270,28 @@ def cmd_verify() -> int:
     return 0
 
 
-def cmd_check(as_json: bool) -> int:
-    failures = verify_local_bundle()
-    manifest = load_manifest()
+def cmd_check(
+    as_json: bool,
+    *,
+    manifest_path: Path = MANIFEST_PATH,
+    stale_days_override: int | None = None,
+    reference_time: datetime | None = None,
+) -> int:
+    failures = verify_local_bundle(manifest_path)
+    manifest = load_manifest(manifest_path)
     token = resolve_github_token()
-    snapshots = [inspect_upstream_component(comp, token) for comp in manifest["components"]]
+    now_utc = reference_time or datetime.now(timezone.utc)
+    snapshots = [
+        inspect_upstream_component(
+            comp,
+            token,
+            reference_time=now_utc,
+            stale_days_override=stale_days_override,
+        )
+        for comp in manifest["components"]
+    ]
     drifted = [s for s in snapshots if s["drifted"]]
+    stale = [s for s in snapshots if s["stale"]]
     errors = [s for s in snapshots if s["error"]]
 
     if as_json:
@@ -231,7 +300,10 @@ def cmd_check(as_json: bool) -> int:
                 {
                     "local_failures": failures,
                     "has_drift": bool(drifted),
+                    "has_stale": bool(stale),
                     "has_errors": bool(errors),
+                    "drifted_components": drifted,
+                    "stale_components": stale,
                     "components": snapshots,
                 },
                 ensure_ascii=False,
@@ -240,10 +312,20 @@ def cmd_check(as_json: bool) -> int:
         )
     else:
         for snap in snapshots:
-            state = "ERR" if snap["error"] else ("DRIFT" if snap["drifted"] else "OK")
+            if snap["error"]:
+                state = "ERR"
+            elif snap["drifted"]:
+                state = "DRIFT"
+            elif snap["stale"]:
+                state = "STALE"
+            else:
+                state = "OK"
             pinned = snap["pinned_tag"] or snap["pinned_commit"][:10]
             latest = snap["latest_tag"] or snap["latest_commit"][:10]
             detail = snap["error"] or snap["latest_commit_message"] or snap["latest_published_at"]
+            if snap["stale"] and snap["age_days"] is not None:
+                stale_note = f"[STALE {snap['age_days']}d>={snap['stale_after_days']}d]"
+                detail = f"{stale_note} {detail}".strip()
             print(f"[{state:5s}] {snap['id']:18s} {snap['repo']:32s} pinned={pinned:12s} latest={latest:12s} {detail}")
         if failures:
             for line in failures:
@@ -251,7 +333,7 @@ def cmd_check(as_json: bool) -> int:
 
     if failures or errors:
         return 1
-    return 2 if drifted else 0
+    return 2 if (drifted or stale) else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -260,6 +342,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("verify", help="Verify local bundled SHA-256 hashes and required elfldr capabilities")
     check_parser = sub.add_parser("check", help="Check GitHub upstreams against jb-host/UPSTREAM_MANIFEST.json")
     check_parser.add_argument("--json", action="store_true", help="Print structured JSON output")
+    check_parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=None,
+        help="Override default upstream staleness threshold in days (commit=60, release=180)",
+    )
     return parser
 
 
@@ -268,7 +356,7 @@ def main() -> int:
     if args.subcommand == "verify":
         return cmd_verify()
     if args.subcommand == "check":
-        return cmd_check(args.json)
+        return cmd_check(args.json, stale_days_override=args.stale_days)
     raise SystemExit(f"Unsupported subcommand: {args.subcommand}")
 
 
