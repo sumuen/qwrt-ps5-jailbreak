@@ -76,6 +76,15 @@ Please execute these steps:
 5. Summarize the LuCI URL, detected consoles, and next steps on the PS5.
 ```
 
+## Troubleshooting & 1-Line Environment Pre-Check
+
+- **Plugin already installed**: Open **Services → PS5 Jailbreak → Diagnostics** in LuCI and click **Export Sanitized Diagnostics** (or run `ps5block diag-report` over SSH). It generates a compact 40–60 line Markdown report with public IPv4/IPv6 prefixes scrubbed to `<PUBLIC_V4>`/`<PUBLIC_V6>`, MACs masked to OUI prefix, and zero proxy subscriptions or credentials. You can also check for updates and trigger a SHA-256 verified background upgrade on the same tab (automatically matching Standard vs `-core`).
+- **Cannot install or open LuCI yet (1-line SSH pre-check)**: Run this read-only, zero-secret command over SSH and paste its output in your issue report to immediately inspect firmware type, `fw4`, core dependencies, package manager (`opkg` vs `apk`), and `/overlay` free space:
+
+```sh
+sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
+```
+
 ## Documentation
 
 - [Troubleshooting & Developer Guide](docs/DEPLOY.md)

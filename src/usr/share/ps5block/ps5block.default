@@ -67,6 +67,11 @@ config ps5block 'main'
 	# and add it to AUTOLOAD_LIST after jailbreak
 	option jb_auto_ftpsrv '0'
 
+	# Optional (opt-in, default 0): silent 24h /tmp-cached update check when opening LuCI (never blocks page load)
+	option update_auto_check '0'
+	# Optional GitHub download acceleration prefix (applied only to verified official Release packages)
+	#option update_mirror_prefix 'https://ghfast.top/'
+
 # Consoles added by hand (or excluded from auto-detection with enabled '0')
 #config console
 #	option name 'PS5'

@@ -80,6 +80,15 @@
 6. 完成后用简明中文告诉我后台访问地址、PS5 下一步操作和注意事项。
 ```
 
+## 故障排查与一键环境体检
+
+- **已安装插件时**：在路由器后台 **服务 → PS5 越狱 → 系统诊断** 点击 **导出脱敏诊断报告**（或 SSH 执行 `ps5block diag-report`），一键复制/下载不含公网 IP、完整 MAC 或代理订阅信息的 40–60 行纯文本报告，发帖或提 Issue 贴上即可快速定位。同页也可一键检查更新并在后台验签升级（自动匹配标准包或 `-core` 精简包）。
+- **还没装上或装包报错时（SSH 一行预检命令）**：如果连后台都打不开或安装直接报错，SSH 登录路由器执行下面一行命令（纯只读、不含任何隐私或外网请求），把输出贴出来即可一眼判断固件架构、`fw4`、依赖库与 `/overlay` 剩余空间：
+
+```sh
+sh -c 'echo "=== Pre-check ==="; grep -E "DISTRIB_(ID|RELEASE|TARGET|ARCH)" /etc/openwrt_release 2>/dev/null || uname -a; cat /tmp/sysinfo/model 2>/dev/null; echo "fw4=$(command -v fw4 || echo MISSING) nft=$(nft --version 2>/dev/null || echo MISSING) pkgmgr=$(command -v apk || command -v opkg || echo MISSING)"; echo "uhttpd=$(command -v uhttpd || echo MISSING) openssl=$(openssl version 2>/dev/null || echo MISSING) dnsmasq=$(dnsmasq --version 2>/dev/null | head -n1 || echo MISSING)"; df -h /overlay /tmp 2>/dev/null'
+```
+
 ## 更多文档
 
 - [常见问题排障与开发者说明](docs/DEPLOY.md)

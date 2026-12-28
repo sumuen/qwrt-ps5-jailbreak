@@ -729,6 +729,71 @@ NEW_ZH = {
     "AAAA NXDOMAIN": "AAAA 已拦截",
     "Redirect mode: %s · OpenClash DNS :%s · Hijack v4:%s (%d) / v6:%s (%d)":
         "劫持模式：%s · OpenClash DNS :%s · 劫持 v4:%s（%d）/ v6:%s（%d）",
+
+    # v2.3.2 Sanitized diagnostic export & LuCI auto-update check / detached background upgrade
+    "Core (-core, blob-free)": "精简包（-core，零二进制）",
+    "Standard (all-in-one)": "标准完整包",
+    "Failed to generate diagnostic report.": "生成诊断报告失败。",
+    "%d lines · Tier: %s · Package manager: %s": "共 %d 行 · 版本档位：%s · 包管理器：%s",
+    "Sanitized Diagnostic Report": "脱敏诊断报告",
+    "Public IPv4/IPv6 prefixes have been scrubbed to <PUBLIC_V4>/<PUBLIC_V6> and MAC addresses masked to OUI prefix. No proxy subscriptions, credentials, or full DHCP tables are included.":
+        "已自动将全部公网 IPv4/IPv6 前缀替换为 <PUBLIC_V4>/<PUBLIC_V6>，MAC 仅保留前 3 字节厂商前缀；绝不包含代理订阅、密钥凭据或完整 DHCP 客户端列表。",
+    "Sanitized diagnostic report copied to clipboard.": "已将脱敏诊断报告复制到剪贴板。",
+    'Browser blocked automatic copy; text is selected for Ctrl+C, or click "Download .txt".':
+        "当前浏览器拦截了自动复制，已为你全选文本可直接按 Ctrl+C 复制，或点击「下载 .txt」。",
+    "Copy Report": "一键复制",
+    "Select All": "全选文本",
+    "Download .txt": "下载 .txt",
+    "Close": "关闭",
+    "Failed to generate diagnostic report: %s": "生成诊断报告失败：%s",
+    "Update check failed: %s": "检查更新失败：%s",
+    "Upgrade finished. Please reload this page to load the new LuCI interface.":
+        "后台升级已完成，请强制刷新页面加载新版 LuCI 界面。",
+    "Connection was interrupted while rpcd restarted. Wait a few seconds and reload the page to verify the new version.":
+        "升级过程中 rpcd 重启导致连接暂时断开，请等待几秒后强制刷新页面确认新版本。",
+    "Start background upgrade to v%s?": "确定在后台一键升级到 v%s 吗？",
+    "• Package tier: %s (%s)": "• 匹配档位：%s（%s）",
+    "• File: %s (%s)": "• 安装包：%s（%s）",
+    "• The router downloads strictly from official whitelisted URLs and verifies SHA-256 before installing.":
+        "• 路由器仅从内置官方白名单源拉取安装包，并在安装前强制核验完整 SHA-256 哈希。",
+    "• LuCI / rpcd may briefly reconnect during installation; do not power off the router.":
+        "• 安装期间 LuCI / rpcd 会短暂重载断连 1–2 次，属正常现象，请勿断电。",
+    "Starting detached background update...": "正在启动后台独立升级任务...",
+    "Unable to start upgrade: %s": "启动后台升级失败：%s",
+    "Upgrading...": "正在后台升级...",
+    "Upgrade complete": "升级完成",
+    "Upgrade failed": "升级失败",
+    "Checking...": "正在检查...",
+    "New version: v%s": "发现新版：v%s",
+    "Up to date": "已是最新版",
+    "Check failed": "检查失败",
+    "Not checked": "未检查",
+    "Software Update": "软件更新",
+    "Installed: ": "当前版本：",
+    "Package tier: ": "已装档位：",
+    "Package manager: ": "包管理器：",
+    "/tmp free %s (need %s) · /overlay free %s (need %s)":
+        "/tmp 可用 %s（需 %s）· /overlay 可用 %s（需 %s）",
+    "Latest release: ": "最新正式版：",
+    "cached": "24h 缓存",
+    "Matched package: ": "匹配安装包：",
+    "Space OK": "空间充足",
+    "Low disk space": "剩余空间不足",
+    "Router rpcd is restarting during upgrade; reconnecting (%d/4)...":
+        "安装脚本正在重载路由器 rpcd，自动重连中（%d/4）...",
+    "Check for Updates": "检查更新",
+    "Upgrade Now": "一键后台更新",
+    "Reload Page": "强制刷新页面",
+    "Release Notes": "更新说明",
+    "Update": "有新版本",
+    "View Update": "查看更新",
+    "Export Sanitized Diagnostics": "导出脱敏诊断报告",
+    "Silent update check (24h cache)": "后台静默检查更新（24 小时缓存）",
+    "Optional (off by default). Silently checks for new releases at most once every 24 hours using a /tmp cache without blocking page rendering.":
+        "可选开关（默认关闭）。打开后台后在后台利用 /tmp 24 小时缓存静默检查新版本，网络不通时零阻塞页面渲染。",
+    "GitHub download mirror prefix (optional)": "GitHub 下载加速镜像前缀（可选）",
+    "Optional HTTPS proxy prefix (e.g. https://ghfast.top/) prepended only to verified official GitHub Release downloads, with automatic direct fallback.":
+        "可选的 HTTPS 镜像前缀（如 https://ghfast.top/），仅用于加速拉取官方白名单 Release 安装包，失败时自动回退直连 GitHub，且全程强制 SHA-256 验签。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

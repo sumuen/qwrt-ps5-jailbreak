@@ -64,7 +64,7 @@ jobs:
           python3 tools/build_release.py
           (cd dist && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
-          import tarfile
+          import hashlib, json, tarfile
           from pathlib import Path
 
           dist = Path("dist")
@@ -72,6 +72,23 @@ jobs:
           core_ipk = next(dist.glob("luci-app-ps5block-core_*.ipk"))
           std_apk = next(dist.glob("luci-app-ps5block-[0-9]*.apk"))
           core_apk = next(dist.glob("luci-app-ps5block-core-*.apk"))
+
+          manifest_path = dist / "release-manifest.json"
+          assert manifest_path.is_file(), "Missing dist/release-manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          assert manifest["schema"] == 1
+          expected_files = {
+              "standard_ipk": std_ipk,
+              "standard_apk": std_apk,
+              "core_ipk": core_ipk,
+              "core_apk": core_apk,
+          }
+          for key, pkg_path in expected_files.items():
+              entry = manifest["packages"][key]
+              assert entry["filename"] == pkg_path.name
+              assert entry["size"] == pkg_path.stat().st_size
+              assert entry["sha256"] == hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+              assert entry["github_url"].startswith("https://github.com/sumuen/qwrt-ps5-jailbreak/releases/download/")
 
           def ipk_entries(pkg: Path) -> set[str]:
               with tarfile.open(pkg, "r:gz") as outer:

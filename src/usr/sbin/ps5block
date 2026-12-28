@@ -10,7 +10,7 @@
 # resets active L3 update downloads (IPv4 + LAN-wide IPv6 @upd6). Persisted via
 # fw4 ruleset-post and integrated with OpenClash and QCA ECM.
 
-VERSION="2.3.1"
+VERSION="2.3.2"
 TABLE="ps5block"
 SHARE="${PS5BLOCK_SHARE:-/usr/share/ps5block}"
 OUI_FILE="$SHARE/oui.txt"
@@ -43,9 +43,30 @@ JB_HTTP_PID="$STATE_DIR/jb-http.pid"
 JB_HTTPS_PID="$STATE_DIR/jb-https.pid"
 JB_ENV_FILE="$STATE_DIR/jb-host.env"
 JB_SIG_FILE="$STATE_DIR/jb-host.sig"
-JB_DEFAULT_ROOT="/usr/share/ps5block/jb-host/www"
+JB_DEFAULT_ROOT="${PS5BLOCK_JB_DEFAULT_ROOT:-/usr/share/ps5block/jb-host/www}"
 JB_DEFAULT_PAYLOAD_DIR="/etc/ps5block/payloads"
 JB_SERVED_DIR="$STATE_DIR/served"
+
+# Diagnostics & self-update paths (whitelisted endpoints; never supplied by frontend)
+OPENWRT_RELEASE_FILE="${PS5BLOCK_OPENWRT_RELEASE:-/etc/openwrt_release}"
+SYSINFO_MODEL_FILE="${PS5BLOCK_SYSINFO_MODEL:-/tmp/sysinfo/model}"
+OVERLAY_DIR="${PS5BLOCK_OVERLAY_DIR:-/overlay}"
+TMP_DIR="${PS5BLOCK_TMP_DIR:-/tmp}"
+UPDATE_LOCK_DIR="${PS5BLOCK_UPDATE_LOCK:-/var/lock/ps5block-update.lock}"
+UPDATE_CACHE_FILE="${PS5BLOCK_UPDATE_CACHE:-$TMP_DIR/ps5block-update-cache.json}"
+UPDATE_CACHE_TTL=86400
+UPDATE_STATUS_FILE="$STATE_DIR/update.status"
+UPDATE_LOG_FILE="$STATE_DIR/update.log"
+UPDATE_MANIFEST_URLS="${PS5BLOCK_MANIFEST_URLS:-https://jb.naiwa666.com/release-manifest.json https://github.com/sumuen/qwrt-ps5-jailbreak/releases/latest/download/release-manifest.json}"
+UPDATE_ALLOWED_DL_PREFIX="${PS5BLOCK_ALLOWED_DL_PREFIX:-https://github.com/sumuen/qwrt-ps5-jailbreak/releases/download/}"
+if [ -n "${PS5BLOCK_SELF:-}" ]; then
+	SELF_BIN="$PS5BLOCK_SELF"
+else
+	case "$0" in
+		/*) SELF_BIN="$0" ;;
+		*)  SELF_BIN="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")" ;;
+	esac
+fi
 
 # Update server naming: <d|f|h><region>01.ps5.update.playstation.net
 REGIONS="au br cn eu hk jp kr mx ru sa tw uk us"
@@ -2413,6 +2434,8 @@ status_json() {
 
 	json_init
 	json_add_string version "$VERSION"
+	json_add_string tier "$(pkg_tier_detect)"
+	json_add_string pkg_manager "$(pkg_manager_detect)"
 	json_add_boolean enabled "$enabled"
 	json_add_string mode "$mode"
 	json_add_boolean autodetect "$(cfg autodetect 1)"
@@ -3196,6 +3219,1043 @@ status_text() {
 	return 0
 }
 
+# ------------------------------------------------- package / self-update --
+pkg_manager_detect() {
+	if command -v apk >/dev/null 2>&1; then
+		if apk --version 2>/dev/null | grep -q 'apk-tools 3\.' || [ -d /etc/apk ]; then
+			echo apk
+			return
+		fi
+	fi
+	if command -v opkg >/dev/null 2>&1; then
+		echo opkg
+		return
+	fi
+	echo none
+}
+
+pkg_tier_detect() {
+	local pm
+	pm="$(pkg_manager_detect)"
+	if [ "$pm" = "opkg" ]; then
+		if opkg status luci-app-ps5block-core 2>/dev/null | grep -q 'Status:.*installed'; then
+			echo core
+			return
+		fi
+		if opkg status luci-app-ps5block 2>/dev/null | grep -q 'Status:.*installed'; then
+			echo standard
+			return
+		fi
+	elif [ "$pm" = "apk" ]; then
+		if apk info -e luci-app-ps5block-core >/dev/null 2>&1; then
+			echo core
+			return
+		fi
+		if apk info -e luci-app-ps5block >/dev/null 2>&1; then
+			echo standard
+			return
+		fi
+	fi
+	[ -r "$JB_DEFAULT_ROOT/index.html" ] && echo standard || echo core
+}
+
+dir_free_kb() { # $1=dir -> integer KB (or -1)
+	local target="$1"
+	[ -d "$target" ] || target="/"
+	df -k "$target" 2>/dev/null | awk 'NR > 1 && NF >= 5 { avail = $(NF - 2) } END { if (avail ~ /^[0-9]+$/) print avail; else print -1 }'
+}
+
+semver_gt() { # $1=candidate $2=current -> 0 iff candidate > current
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		sub(/^[vV]/, "", a); sub(/-.*/, "", a)
+		sub(/^[vV]/, "", b); sub(/-.*/, "", b)
+		na = split(a, pa, "."); nb = split(b, pb, ".")
+		n = (na > nb ? na : nb)
+		for (i = 1; i <= n; i++) {
+			va = (i <= na && pa[i] ~ /^[0-9]+$/) ? pa[i] + 0 : 0
+			vb = (i <= nb && pb[i] ~ /^[0-9]+$/) ? pb[i] + 0 : 0
+			if (va > vb) exit 0
+			if (va < vb) exit 1
+		}
+		exit 1
+	}'
+}
+
+http_fetch_tools() {
+	local out=""
+	command -v curl >/dev/null 2>&1 && out="${out:+$out,}curl"
+	command -v uclient-fetch >/dev/null 2>&1 && out="${out:+$out,}uclient-fetch"
+	command -v wget >/dev/null 2>&1 && out="${out:+$out,}wget"
+	echo "${out:-none}"
+}
+
+# Fallback downloader chain: curl -> uclient-fetch -> wget, all with explicit timeouts.
+# Fast-fails on curl HTTP 4xx/5xx (22) or network timeout (28) so callers move to the next mirror URL,
+# while falling through to uclient-fetch/wget on missing binaries or TLS/CA capability failures.
+http_fetch_file() { # $1=url $2=out_file [timeout_sec=15]
+	local url="$1" out="$2" to="${3:-15}" rc=1 uc_bin="" wg_bin="" uc_real="" wg_real=""
+	case "$to" in ''|*[!0-9]*) to=15 ;; esac
+	rm -f "$out"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 8 --max-time "$to" -o "$out" "$url" >/dev/null 2>&1
+		rc=$?
+		if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+			return 0
+		fi
+		rm -f "$out"
+		case "$rc" in
+			22|28) return "$rc" ;;
+		esac
+	fi
+	if command -v uclient-fetch >/dev/null 2>&1; then
+		uc_bin="$(command -v uclient-fetch)"
+		uclient-fetch -q -T "$to" -O "$out" "$url" >/dev/null 2>&1
+		rc=$?
+		if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+			return 0
+		fi
+		rm -f "$out"
+	fi
+	if command -v wget >/dev/null 2>&1; then
+		wg_bin="$(command -v wget)"
+		if [ -n "$uc_bin" ]; then
+			uc_real="$(readlink -f "$uc_bin" 2>/dev/null || echo "$uc_bin")"
+			wg_real="$(readlink -f "$wg_bin" 2>/dev/null || echo "$wg_bin")"
+			if [ "$uc_real" = "$wg_real" ]; then
+				return 1
+			fi
+		fi
+		wget -q -T "$to" -O "$out" "$url" >/dev/null 2>&1
+		rc=$?
+		if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+			return 0
+		fi
+		rm -f "$out"
+	fi
+	return 1
+}
+
+# Validate optional UCI mirror prefix strictly (HTTPS only in production; no shell metacharacters).
+update_mirror_prefix_clean() {
+	local raw
+	raw="$(cfg update_mirror_prefix "" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+	[ -n "$raw" ] || return 0
+	while [ "${raw%/}" != "$raw" ]; do raw="${raw%/}"; done
+	case "$raw" in *..*) return 0 ;; esac
+	if [ "${PS5BLOCK_TEST_ALLOW_HTTP_ORIGIN:-0}" = "1" ]; then
+		printf '%s\n' "$raw" | grep -Eq '^https?://[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$' && echo "$raw"
+	else
+		printf '%s\n' "$raw" | grep -Eq '^https://[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$' && echo "$raw"
+	fi
+}
+
+manifest_json_get() { # $1=json_file $2=jsonfilter_expr
+	jsonfilter -i "$1" -q -e "$2" 2>/dev/null | head -n 1
+}
+
+update_space_reqs() { # $1=tier $2=asset_size_bytes -> "<tmp_need_kb> <overlay_need_kb>"
+	local tier="$1" sz="$2" pkg_kb tmp_need ov_need
+	case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+	pkg_kb=$(( (sz + 1023) / 1024 ))
+	tmp_need=$(( pkg_kb * 2 + 2048 ))
+	if [ "$tier" = "core" ]; then
+		ov_need=$(( pkg_kb + 1024 ))
+	else
+		ov_need=$(( pkg_kb + 2048 ))
+	fi
+	printf '%s %s\n' "$tmp_need" "$ov_need"
+}
+
+update_url_trusted() { # $1=url -> 0 iff URL starts with official GitHub Release download origin
+	case "$1" in
+		"${UPDATE_ALLOWED_DL_PREFIX}"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+update_asset_filename_valid() { # $1=filename $2=tier $3=pkg_manager
+	local fname="$1" tier="$2" pm="$3" ext
+	[ "$pm" = "apk" ] && ext="apk" || ext="ipk"
+	if [ "$tier" = "core" ]; then
+		printf '%s\n' "$fname" | grep -Eq "^luci-app-ps5block-core[_-][0-9A-Za-z._-]+\\.${ext}$"
+	else
+		printf '%s\n' "$fname" | grep -Eq "^luci-app-ps5block[_-][0-9A-Za-z._-]+\\.${ext}$"
+	fi
+}
+
+# Fetch whitelisted release-manifest.json to $1; prints the matched manifest source URL.
+update_fetch_manifest() { # $1=out_file
+	local out="$1" mirror u try_url
+	mirror="$(update_mirror_prefix_clean)"
+	for u in $UPDATE_MANIFEST_URLS; do
+		if [ -n "$mirror" ]; then
+			case "$u" in
+				https://github.com/*)
+					try_url="${mirror}/${u}"
+					if http_fetch_file "$try_url" "$out" 12 && [ -n "$(manifest_json_get "$out" '@.version')" ]; then
+						echo "$try_url"
+						return 0
+					fi
+					;;
+			esac
+		fi
+		if http_fetch_file "$u" "$out" 12 && [ -n "$(manifest_json_get "$out" '@.version')" ]; then
+			echo "$u"
+			return 0
+		fi
+	done
+	rm -f "$out"
+	return 1
+}
+
+update_check_json() { # [force]
+	local force=0 tier pm asset_key tmp_free ov_free now
+	case "$1" in force|1|true) force=1 ;; esac
+	tier="$(pkg_tier_detect)"
+	pm="$(pkg_manager_detect)"
+	[ "$pm" = "apk" ] && asset_key="${tier}_apk" || asset_key="${tier}_ipk"
+	tmp_free="$(dir_free_kb "$TMP_DIR")"
+	ov_free="$(dir_free_kb "$OVERLAY_DIR")"
+	now="$(date +%s)"
+
+	local mf_file="$TMP_DIR/.ps5block-mf-$$.json" src="" cached=0
+	local lat_ver="" full_ver="" rel_url="" notes_zh="" notes_en=""
+	local a_name="" a_size=0 a_sha="" a_url="" checked_at="$now"
+	local reqs tmp_need=0 ov_need=0 space_ok=0 upd_avail=0 err="" rc=0
+
+	# Use 24h /tmp cache for non-forced checks only when version, tier, and pkg_manager still match
+	if [ "$force" != "1" ] && [ -s "$UPDATE_CACHE_FILE" ]; then
+		local c_rc c_ts c_cur c_tier c_pm
+		c_rc="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.result')"
+		c_ts="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.checked_at')"
+		c_cur="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.current_version')"
+		c_tier="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.tier')"
+		c_pm="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.pkg_manager')"
+		case "$c_ts" in ''|*[!0-9]*) c_ts=0 ;; esac
+		if [ "$c_rc" = "0" ] && [ "$c_cur" = "$VERSION" ] && [ "$c_tier" = "$tier" ] && [ "$c_pm" = "$pm" ] && \
+			[ $((now - c_ts)) -lt "$UPDATE_CACHE_TTL" ] && [ $((now - c_ts)) -ge 0 ]; then
+			lat_ver="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.latest_version')"
+			full_ver="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.full_version')"
+			rel_url="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.release_url')"
+			notes_zh="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.notes_zh')"
+			notes_en="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.notes_en')"
+			a_name="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.asset_name')"
+			a_size="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.asset_size')"
+			a_sha="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.asset_sha256')"
+			src="$(manifest_json_get "$UPDATE_CACHE_FILE" '@.source')"
+			checked_at="$c_ts"
+			cached=1
+		fi
+	fi
+
+	if [ "$cached" != "1" ]; then
+		if [ "$pm" = "none" ]; then
+			rc=1
+			err="Neither opkg nor apk v3 was detected on this router"
+		elif src="$(update_fetch_manifest "$mf_file")"; then
+			lat_ver="$(manifest_json_get "$mf_file" '@.version')"
+			full_ver="$(manifest_json_get "$mf_file" '@.full_version')"
+			rel_url="$(manifest_json_get "$mf_file" '@.release_url')"
+			notes_zh="$(manifest_json_get "$mf_file" '@.notes_zh')"
+			notes_en="$(manifest_json_get "$mf_file" '@.notes_en')"
+			a_name="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.filename")"
+			a_size="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.size")"
+			a_sha="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.sha256" | lower)"
+			a_url="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.github_url")"
+			rm -f "$mf_file"
+			case "$a_size" in ''|*[!0-9]*) a_size=0 ;; esac
+			if [ -z "$lat_ver" ] || ! update_asset_filename_valid "$a_name" "$tier" "$pm"; then
+				rc=1
+				err="Release manifest is missing a valid ${asset_key} package entry"
+			elif ! printf '%s\n' "$a_sha" | grep -Eq '^[0-9a-f]{64}$'; then
+				rc=1
+				err="Release manifest has an invalid SHA-256 digest"
+			elif [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url"; then
+				rc=1
+				err="Release manifest download URL failed origin verification"
+			fi
+		else
+			rm -f "$mf_file"
+			rc=1
+			err="Unable to fetch release manifest from whitelisted endpoints"
+		fi
+	fi
+
+	if [ "$rc" -eq 0 ]; then
+		semver_gt "$lat_ver" "$VERSION" && upd_avail=1
+		reqs="$(update_space_reqs "$tier" "$a_size")"
+		tmp_need="${reqs%% *}"
+		ov_need="${reqs#* }"
+		if [ "$tmp_free" -ge "$tmp_need" ] && [ "$ov_free" -ge "$ov_need" ]; then
+			space_ok=1
+		fi
+	fi
+
+	json_init
+	json_add_int result "$rc"
+	json_add_string current_version "$VERSION"
+	json_add_string latest_version "$lat_ver"
+	json_add_string full_version "$full_ver"
+	json_add_boolean update_available "$upd_avail"
+	json_add_string tier "$tier"
+	json_add_string pkg_manager "$pm"
+	json_add_string asset_key "$asset_key"
+	json_add_string asset_name "$a_name"
+	json_add_int asset_size "${a_size:-0}"
+	json_add_string asset_sha256 "$a_sha"
+	json_add_string release_url "$rel_url"
+	json_add_string notes_zh "$notes_zh"
+	json_add_string notes_en "$notes_en"
+	json_add_int tmp_free_kb "$tmp_free"
+	json_add_int tmp_need_kb "$tmp_need"
+	json_add_int overlay_free_kb "$ov_free"
+	json_add_int overlay_need_kb "$ov_need"
+	json_add_boolean space_ok "$space_ok"
+	json_add_string source "$src"
+	json_add_boolean cached "$cached"
+	json_add_int checked_at "$checked_at"
+	json_add_string error "$err"
+
+	if [ "$rc" -eq 0 ] && [ "$cached" != "1" ]; then
+		local out_json
+		out_json="$(json_dump)"
+		printf '%s\n' "$out_json" > "$UPDATE_CACHE_FILE.tmp.$$" 2>/dev/null && \
+			mv -f "$UPDATE_CACHE_FILE.tmp.$$" "$UPDATE_CACHE_FILE" 2>/dev/null || \
+			rm -f "$UPDATE_CACHE_FILE.tmp.$$"
+		printf '%s\n' "$out_json"
+	else
+		json_dump
+	fi
+	return 0
+}
+
+update_kv_clean() { printf '%s' "$1" | tr '\r\n' '  '; }
+
+update_status_write() { # state progress target_ver tier pm asset_name msg err started finished
+	local now
+	now="$(date +%s)"
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	cat > "$UPDATE_STATUS_FILE.tmp.$$" <<EOF
+state=$(update_kv_clean "$1")
+progress=$(update_kv_clean "$2")
+current_version=$(update_kv_clean "$VERSION")
+target_version=$(update_kv_clean "$3")
+tier=$(update_kv_clean "$4")
+pkg_manager=$(update_kv_clean "$5")
+asset_name=$(update_kv_clean "$6")
+message=$(update_kv_clean "$7")
+error=$(update_kv_clean "$8")
+started_at=$(update_kv_clean "$9")
+updated_at=$now
+finished_at=$(update_kv_clean "${10}")
+EOF
+	mv -f "$UPDATE_STATUS_FILE.tmp.$$" "$UPDATE_STATUS_FILE"
+}
+
+update_status_get() { # key
+	[ -r "$UPDATE_STATUS_FILE" ] || return 0
+	awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$UPDATE_STATUS_FILE"
+}
+
+update_log_append() {
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	printf '[%s] %s\n' "$(date -u '+%H:%M:%S')" "$*" >> "$UPDATE_LOG_FILE"
+}
+
+update_lock_active() { # returns 0 iff lock exists and worker is live or inside 5s startup window
+	[ -d "$UPDATE_LOCK_DIR" ] || return 1
+	local lpid st_ts now
+	lpid="$(cat "$UPDATE_LOCK_DIR/pid" 2>/dev/null)"
+	if [ -n "$lpid" ]; then
+		case "$lpid" in *[!0-9]*) return 1 ;; esac
+		kill -0 "$lpid" 2>/dev/null && return 0
+		return 1
+	fi
+	st_ts="$(cat "$UPDATE_LOCK_DIR/started_at" 2>/dev/null)"
+	now="$(date +%s)"
+	case "$st_ts" in ''|*[!0-9]*) st_ts=0 ;; esac
+	[ $((now - st_ts)) -lt 5 ] && return 0
+	return 1
+}
+
+update_worker_run() {
+	trap '' HUP PIPE TERM
+	local started_at tier pm asset_key mf_file="" dl_part="" dl_pkg=""
+	local src="" lat_ver="" a_name="" a_size=0 a_sha="" a_url="" actual_sha=""
+	local tmp_free ov_free reqs tmp_need ov_need mirror dl_ok=0 rc=0
+
+	mkdir -p "$UPDATE_LOCK_DIR" "$STATE_DIR" 2>/dev/null || true
+	echo "$$" > "$UPDATE_LOCK_DIR/pid"
+	trap 'rm -f "$mf_file" "$dl_part" "$dl_pkg"; rm -rf "$UPDATE_LOCK_DIR"' EXIT
+
+	started_at="$(update_status_get started_at)"
+	case "$started_at" in ''|*[!0-9]*) started_at="$(date +%s)" ;; esac
+	tier="$(pkg_tier_detect)"
+	pm="$(pkg_manager_detect)"
+	[ "$pm" = "apk" ] && asset_key="${tier}_apk" || asset_key="${tier}_ipk"
+
+	update_status_write "checking" 15 "" "$tier" "$pm" "" "Fetching official release manifest..." "" "$started_at" 0
+	update_log_append "Worker started (pid=$$, current=v$VERSION, tier=$tier, pkgmgr=$pm)"
+
+	if [ "$pm" = "none" ]; then
+		update_log_append "ERROR: neither opkg nor apk v3 found"
+		update_status_write "failed" 100 "" "$tier" "$pm" "" "Package manager unavailable" "Neither opkg nor apk v3 was found on this router" "$started_at" "$(date +%s)"
+		return 1
+	fi
+
+	mf_file="$TMP_DIR/.ps5block-upd-mf-$$.json"
+	if ! src="$(update_fetch_manifest "$mf_file")"; then
+		update_log_append "ERROR: failed to fetch release-manifest.json from all whitelisted endpoints"
+		update_status_write "failed" 100 "" "$tier" "$pm" "" "Manifest download failed" "Unable to fetch release manifest from whitelisted endpoints" "$started_at" "$(date +%s)"
+		return 1
+	fi
+	update_log_append "Manifest loaded from $src"
+
+	lat_ver="$(manifest_json_get "$mf_file" '@.version')"
+	a_name="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.filename")"
+	a_size="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.size")"
+	a_sha="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.sha256" | lower)"
+	a_url="$(manifest_json_get "$mf_file" "@.packages.${asset_key}.github_url")"
+	rm -f "$mf_file"; mf_file=""
+	case "$a_size" in ''|*[!0-9]*) a_size=0 ;; esac
+
+	if [ -z "$lat_ver" ] || ! update_asset_filename_valid "$a_name" "$tier" "$pm"; then
+		update_log_append "ERROR: invalid manifest package entry for $asset_key ($a_name)"
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Invalid manifest" "Manifest missing valid ${asset_key} package metadata" "$started_at" "$(date +%s)"
+		return 1
+	fi
+	if ! printf '%s\n' "$a_sha" | grep -Eq '^[0-9a-f]{64}$'; then
+		update_log_append "ERROR: invalid SHA-256 in manifest"
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Invalid manifest" "Manifest SHA-256 format is invalid" "$started_at" "$(date +%s)"
+		return 1
+	fi
+	if [ "$a_size" -le 0 ] || ! update_url_trusted "$a_url"; then
+		update_log_append "ERROR: untrusted download URL rejected: $a_url"
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Untrusted URL rejected" "Download URL does not match official repository origin" "$started_at" "$(date +%s)"
+		return 1
+	fi
+
+	tmp_free="$(dir_free_kb "$TMP_DIR")"
+	ov_free="$(dir_free_kb "$OVERLAY_DIR")"
+	reqs="$(update_space_reqs "$tier" "$a_size")"
+	tmp_need="${reqs%% *}"
+	ov_need="${reqs#* }"
+	update_log_append "Space check: /tmp free=${tmp_free}KB need=${tmp_need}KB; /overlay free=${ov_free}KB need=${ov_need}KB"
+	if [ "$tmp_free" -lt "$tmp_need" ] || [ "$ov_free" -lt "$ov_need" ]; then
+		update_log_append "ERROR: insufficient free space; aborting before download"
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Insufficient disk space" "Need ${tmp_need} KB on /tmp (free ${tmp_free} KB) and ${ov_need} KB on /overlay (free ${ov_free} KB)" "$started_at" "$(date +%s)"
+		return 1
+	fi
+
+	dl_part="$TMP_DIR/.ps5block-upd-$$.part"
+	update_status_write "downloading" 40 "$lat_ver" "$tier" "$pm" "$a_name" "Downloading $a_name..." "" "$started_at" 0
+	mirror="$(update_mirror_prefix_clean)"
+	if [ -n "$mirror" ]; then
+		update_log_append "Downloading via mirror prefix: ${mirror}/${a_url}"
+		if http_fetch_file "${mirror}/${a_url}" "$dl_part" 120; then
+			dl_ok=1
+		else
+			update_log_append "Mirror download failed, falling back to direct GitHub URL"
+		fi
+	fi
+	if [ "$dl_ok" != "1" ]; then
+		update_log_append "Downloading directly from $a_url"
+		if http_fetch_file "$a_url" "$dl_part" 120; then
+			dl_ok=1
+		fi
+	fi
+	if [ "$dl_ok" != "1" ] || [ ! -s "$dl_part" ]; then
+		update_log_append "ERROR: package download failed"
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Download failed" "Failed to download $a_name (check network or configure a GitHub mirror prefix)" "$started_at" "$(date +%s)"
+		return 1
+	fi
+
+	update_status_write "verifying" 70 "$lat_ver" "$tier" "$pm" "$a_name" "Verifying SHA-256 checksum..." "" "$started_at" 0
+	actual_sha="$(sha256sum "$dl_part" 2>/dev/null | awk '{ print tolower($1) }')"
+	if [ "$actual_sha" != "$a_sha" ]; then
+		update_log_append "ERROR: SHA-256 mismatch! expected=$a_sha actual=${actual_sha:-none}"
+		rm -f "$dl_part"; dl_part=""
+		update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "SHA-256 verification failed" "SHA-256 mismatch: expected ${a_sha}, got ${actual_sha:-none}; package deleted" "$started_at" "$(date +%s)"
+		return 1
+	fi
+	update_log_append "SHA-256 verified OK ($actual_sha)"
+
+	dl_pkg="$TMP_DIR/$a_name"
+	mv -f "$dl_part" "$dl_pkg"; dl_part=""
+	update_status_write "installing" 85 "$lat_ver" "$tier" "$pm" "$a_name" "Installing $a_name via $pm (rpcd may restart briefly)..." "" "$started_at" 0
+	update_log_append "Running $pm upgrade for $dl_pkg"
+	if [ "$pm" = "apk" ]; then
+		apk add --allow-untrusted "$dl_pkg" >> "$UPDATE_LOG_FILE" 2>&1
+		rc=$?
+	else
+		opkg install --force-reinstall "$dl_pkg" >> "$UPDATE_LOG_FILE" 2>&1
+		rc=$?
+	fi
+	rm -f "$dl_pkg"; dl_pkg=""
+	rm -f "$UPDATE_CACHE_FILE"
+
+	if [ "$rc" -eq 0 ]; then
+		if [ "$TMP_DIR" = "/tmp" ]; then
+			rm -f /tmp/luci-indexcache* 2>/dev/null || true
+			rm -rf /tmp/luci-modulecache/* 2>/dev/null || true
+		fi
+		update_log_append "Upgrade to v$lat_ver completed successfully"
+		update_status_write "done" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Upgraded to v$lat_ver successfully. Reload LuCI now." "" "$started_at" "$(date +%s)"
+		return 0
+	fi
+	update_log_append "ERROR: $pm exited with code $rc"
+	update_status_write "failed" 100 "$lat_ver" "$tier" "$pm" "$a_name" "Installation failed" "Package manager ($pm) exited with code $rc; check update log" "$started_at" "$(date +%s)"
+	return "$rc"
+}
+
+# Intentionally takes ZERO URL/file arguments: only upgrades to the whitelisted manifest's matching tier package.
+update_start_json() {
+	local pm tier now lock_parent
+	pm="$(pkg_manager_detect)"
+	tier="$(pkg_tier_detect)"
+	now="$(date +%s)"
+
+	if [ "$pm" = "none" ]; then
+		json_init
+		json_add_int result 1
+		json_add_string status "unsupported"
+		json_add_string error "Neither opkg nor apk v3 was found on this router"
+		json_dump
+		return 1
+	fi
+
+	lock_parent="$(dirname "$UPDATE_LOCK_DIR")"
+	mkdir -p "$lock_parent" "$STATE_DIR" 2>/dev/null || true
+	if ! mkdir "$UPDATE_LOCK_DIR" 2>/dev/null; then
+		if update_lock_active; then
+			json_init
+			json_add_int result 1
+			json_add_string status "busy"
+			json_add_string error "An update is already in progress"
+			json_dump
+			return 1
+		fi
+		rm -rf "$UPDATE_LOCK_DIR"
+		if ! mkdir "$UPDATE_LOCK_DIR" 2>/dev/null; then
+			json_init
+			json_add_int result 1
+			json_add_string status "busy"
+			json_add_string error "Unable to acquire update lock"
+			json_dump
+			return 1
+		fi
+	fi
+
+	echo "$now" > "$UPDATE_LOCK_DIR/started_at"
+	: > "$UPDATE_LOG_FILE"
+	update_status_write "starting" 5 "" "$tier" "$pm" "" "Starting detached background update..." "" "$now" 0
+
+	# Detach into a new session with closed stdio so postinst's rpcd restart never kills the upgrade mid-flight.
+	if command -v setsid >/dev/null 2>&1; then
+		setsid /bin/sh "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1 &
+	else
+		( trap '' HUP TERM; /bin/sh "$SELF_BIN" _update-worker </dev/null >/dev/null 2>&1 ) &
+	fi
+
+	json_init
+	json_add_int result 0
+	json_add_string status "started"
+	json_add_string tier "$tier"
+	json_add_string pkg_manager "$pm"
+	json_dump
+	return 0
+}
+
+update_status_json() {
+	local st prog cur_v tgt_v tier pm aname msg err s_at u_at f_at now log_tail
+	st="$(update_status_get state)"
+	[ -n "$st" ] || st="idle"
+	prog="$(update_status_get progress)"; case "$prog" in ''|*[!0-9]*) prog=0 ;; esac
+	cur_v="$(update_status_get current_version)"; [ -n "$cur_v" ] || cur_v="$VERSION"
+	tgt_v="$(update_status_get target_version)"
+	tier="$(update_status_get tier)"; [ -n "$tier" ] || tier="$(pkg_tier_detect)"
+	pm="$(update_status_get pkg_manager)"; [ -n "$pm" ] || pm="$(pkg_manager_detect)"
+	aname="$(update_status_get asset_name)"
+	msg="$(update_status_get message)"
+	err="$(update_status_get error)"
+	s_at="$(update_status_get started_at)"; case "$s_at" in ''|*[!0-9]*) s_at=0 ;; esac
+	u_at="$(update_status_get updated_at)"; case "$u_at" in ''|*[!0-9]*) u_at=0 ;; esac
+	f_at="$(update_status_get finished_at)"; case "$f_at" in ''|*[!0-9]*) f_at=0 ;; esac
+	now="$(date +%s)"
+
+	case "$st" in
+		starting|checking|downloading|verifying|installing)
+			if ! update_lock_active && [ $((now - u_at)) -ge 2 ]; then
+				st="failed"
+				prog=100
+				err="${err:-Background update worker exited unexpectedly}"
+				f_at="$now"
+			fi
+			;;
+	esac
+
+	log_tail=""
+	[ -r "$UPDATE_LOG_FILE" ] && log_tail="$(tail -n 25 "$UPDATE_LOG_FILE" 2>/dev/null | sanitize_diag_text)"
+
+	json_init
+	json_add_int result 0
+	json_add_string state "$st"
+	json_add_int progress "$prog"
+	json_add_string current_version "$VERSION"
+	json_add_string started_version "$cur_v"
+	json_add_string target_version "$tgt_v"
+	json_add_string tier "$tier"
+	json_add_string pkg_manager "$pm"
+	json_add_string asset_name "$aname"
+	json_add_string message "$msg"
+	json_add_string error "$err"
+	json_add_int started_at "$s_at"
+	json_add_int updated_at "$u_at"
+	json_add_int finished_at "$f_at"
+	json_add_string log "$log_tail"
+	json_dump
+}
+
+# ---------------------------------------------------- sanitized diag report --
+# Strictly scrub public IPv4/IPv6 prefixes to <PUBLIC_V4>/<PUBLIC_V6> (preserving RFC1918/loopback/fe80/fd)
+# and mask all 6-octet MAC addresses to their 3-byte OUI prefix (aa:bb:cc:xx:xx:xx).
+# Pure POSIX awk verified identical on GNU awk, mawk, and BusyBox awk.
+sanitize_diag_text() {
+	awk '
+	function is_priv_v4(ip,   a, n, i, o1, o2, o3, o4) {
+		n = split(ip, a, ".")
+		if (n != 4) return -1
+		for (i = 1; i <= 4; i++) {
+			if (a[i] !~ /^[0-9]+$/) return -1
+			if (length(a[i]) > 1 && substr(a[i], 1, 1) == "0") return -1
+			if (a[i] + 0 > 255) return -1
+		}
+		o1 = a[1] + 0; o2 = a[2] + 0; o3 = a[3] + 0; o4 = a[4] + 0
+		if (o1 == 0 && o2 == 0 && o3 == 0 && o4 == 0) return 1
+		if (o1 == 127 || o1 == 10) return 1
+		if (o1 == 172 && o2 >= 16 && o2 <= 31) return 1
+		if (o1 == 192 && o2 == 168) return 1
+		if (o1 == 169 && o2 == 254) return 1
+		return 0
+	}
+	function mask_macs(s,   out, rest, pre, tok, prev, nxt) {
+		out = ""; rest = s
+		while (match(rest, /[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			pre = substr(rest, 1, RSTART - 1)
+			tok = substr(rest, RSTART, RLENGTH)
+			prev = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
+			nxt = substr(rest, RSTART + RLENGTH, 1)
+			if (prev !~ /[0-9A-Fa-f:]/ && nxt !~ /[0-9A-Fa-f:]/) {
+				out = out pre tolower(substr(tok, 1, 8)) ":xx:xx:xx"
+				rest = substr(rest, RSTART + RLENGTH)
+			} else {
+				out = out substr(rest, 1, RSTART)
+				rest = substr(rest, RSTART + 1)
+			}
+		}
+		return out rest
+	}
+	function scrub_v6(s,   out, rest, pre, tok, prev, nxt, addr, la, g, ng, i, ok, has_dc, dcnt, tmp, v4tail, r4) {
+		out = ""; rest = s
+		while (match(rest, /[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(\.[0-9]+\.[0-9]+\.[0-9]+)?(\/[0-9]+)?/)) {
+			pre = substr(rest, 1, RSTART - 1)
+			tok = substr(rest, RSTART, RLENGTH)
+			prev = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
+			nxt = substr(rest, RSTART + RLENGTH, 1)
+			if (prev ~ /[0-9A-Za-z_]/ || nxt ~ /[0-9A-Za-z_.]/) {
+				out = out substr(rest, 1, RSTART)
+				rest = substr(rest, RSTART + 1)
+				continue
+			}
+			addr = tok
+			sub(/\/[0-9]+$/, "", addr)
+			la = tolower(addr)
+			ok = 0
+			if (la ~ /^::ffff:[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+				v4tail = substr(la, 8)
+				r4 = is_priv_v4(v4tail)
+				if (r4 == 1) { out = out pre tok; rest = substr(rest, RSTART + RLENGTH); continue }
+				if (r4 == 0) { out = out pre "<PUBLIC_V6>"; rest = substr(rest, RSTART + RLENGTH); continue }
+			} else if (la ~ /^[0-9a-f:]+$/ && la !~ /:::/) {
+				tmp = la; dcnt = gsub(/::/, "::", tmp)
+				has_dc = (dcnt == 1)
+				if (dcnt <= 1) {
+					ng = split(la, g, ":")
+					if (has_dc || (ng >= 4 && ng <= 8)) {
+						ok = 1
+						for (i = 1; i <= ng; i++) {
+							if (length(g[i]) > 4) ok = 0
+						}
+					}
+				}
+			}
+			if (!ok) {
+				out = out pre tok
+				rest = substr(rest, RSTART + RLENGTH)
+				continue
+			}
+			if (la == "::" || la == "::1" || la ~ /^fe80:/ || la ~ /^f[cd][0-9a-f][0-9a-f]:/) {
+				out = out pre tok
+			} else {
+				out = out pre "<PUBLIC_V6>"
+			}
+			rest = substr(rest, RSTART + RLENGTH)
+		}
+		return out rest
+	}
+	function scrub_v4(s,   out, rest, pre, tok, prev, nxt, addr, r4) {
+		out = ""; rest = s
+		while (match(rest, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?/)) {
+			pre = substr(rest, 1, RSTART - 1)
+			tok = substr(rest, RSTART, RLENGTH)
+			prev = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
+			nxt = substr(rest, RSTART + RLENGTH, 1)
+			if (prev ~ /[0-9.]/ || nxt ~ /[0-9.]/) {
+				out = out substr(rest, 1, RSTART)
+				rest = substr(rest, RSTART + 1)
+				continue
+			}
+			addr = tok
+			sub(/\/[0-9]+$/, "", addr)
+			r4 = is_priv_v4(addr)
+			if (r4 == 0) out = out pre "<PUBLIC_V4>"
+			else out = out pre tok
+			rest = substr(rest, RSTART + RLENGTH)
+		}
+		return out rest
+	}
+	{ print scrub_v4(scrub_v6(mask_macs($0))) }'
+}
+
+diag_nslookup_variant() {
+	local h
+	command -v nslookup >/dev/null 2>&1 || { echo "missing"; return; }
+	h="$(nslookup --help </dev/null 2>&1)"
+	if printf '%s\n' "$h" | grep -qi 'busybox' && ! printf '%s\n' "$h" | grep -q -- '-type'; then
+		echo "busybox(-p)"
+	elif printf '%s\n' "$h" | grep -q -- '-type'; then
+		echo "full(-port=)"
+	else
+		echo "present"
+	fi
+}
+
+diag_tls_lib() {
+	local pm libs="" f
+	pm="$(pkg_manager_detect)"
+	if [ "$pm" = "opkg" ]; then
+		libs="$(opkg list-installed 2>/dev/null | awk '/^(libustream-|uhttpd-mod-tls)/ { print $1 }' | tr '\n' ',' | sed 's/,$//')"
+	elif [ "$pm" = "apk" ]; then
+		libs="$(apk info 2>/dev/null | awk '/^(libustream-|uhttpd-mod-tls)/ { print $1 }' | tr '\n' ',' | sed 's/,$//')"
+	fi
+	if [ -z "$libs" ]; then
+		for f in /usr/lib/libustream-ssl.so /usr/lib/uhttpd_tls.so; do
+			[ -e "$f" ] && libs="${libs:+$libs,}$(basename "$f")"
+		done
+	fi
+	echo "${libs:-unknown}"
+}
+
+diag_listener_lines() {
+	local raw=""
+	if command -v ss >/dev/null 2>&1; then
+		raw="$(ss -H -tulnp 2>/dev/null | awk '
+		{
+			proto = $1; local_addr = $5; proc = ""
+			for (i = 6; i <= NF; i++) {
+				if (match($i, /users:\(\("[^"]+"/)) {
+					proc = substr($i, RSTART + 9, RLENGTH - 10)
+					break
+				}
+			}
+			if (local_addr ~ /:(53|5553)$/) {
+				addr = local_addr; sub(/:(53|5553)$/, "", addr)
+				port = local_addr; sub(/^.*:/, "", port)
+				if (addr == "*" || addr == "[::]") addr = "[::]"
+				else if (addr ~ /:/ && addr !~ /^\[/) addr = "[" addr "]"
+				printf "%s %s:%s (%s)\n", proto, addr, port, (proc != "" ? proc : "unknown")
+			}
+		}')"
+	elif command -v netstat >/dev/null 2>&1; then
+		raw="$(netstat -tulnp 2>/dev/null | awk '
+		NR > 2 {
+			proto = $1; local_addr = $4; prog = $NF
+			if (local_addr ~ /:(53|5553)$/) {
+				addr = local_addr; sub(/:(53|5553)$/, "", addr)
+				port = local_addr; sub(/^.*:/, "", port)
+				if (addr ~ /:/ && addr !~ /^\[/) addr = "[" addr "]"
+				sub(/^[0-9]+\//, "", prog)
+				sub(/:$/, "", prog)
+				if (prog == "" || prog == "-") prog = "unknown"
+				printf "%s %s:%s (%s)\n", proto, addr, port, prog
+			}
+		}')"
+	fi
+	if [ -n "$raw" ]; then
+		printf '%s\n' "$raw" | sort -u | head -n 10
+	else
+		echo "none_detected"
+	fi
+}
+
+# Read-only coexistence check (init/config existence + process/nft table name ONLY; never reads subscriptions or secrets).
+diag_proc_cmdline_has() { # $1=fixed_substring
+	local p
+	for p in /proc/[0-9]*/cmdline; do
+		[ -r "$p" ] || continue
+		if tr '\0' ' ' < "$p" 2>/dev/null | grep -Fq "$1"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+diag_plugin_state() { # $1=key $2=nft_tables_cache -> running | stopped | no
+	local key="$1" tbls="$2" inst=0 run=0
+	case "$key" in
+		passwall)
+			{ [ -x /etc/init.d/passwall ] || [ -f /etc/config/passwall ]; } && inst=1
+			if [ "$inst" = "1" ]; then
+				printf '%s\n' "$tbls" | grep -qiE '(^|[[:space:]])passwall($|[[:space:]])' && run=1
+				[ "$run" = "0" ] && diag_proc_cmdline_has "/var/etc/passwall" && run=1
+			fi
+			;;
+		passwall2)
+			{ [ -x /etc/init.d/passwall2 ] || [ -f /etc/config/passwall2 ]; } && inst=1
+			if [ "$inst" = "1" ]; then
+				printf '%s\n' "$tbls" | grep -qiE '(^|[[:space:]])passwall2($|[[:space:]])' && run=1
+				[ "$run" = "0" ] && diag_proc_cmdline_has "/var/etc/passwall2" && run=1
+			fi
+			;;
+		homeproxy)
+			{ [ -x /etc/init.d/homeproxy ] || [ -f /etc/config/homeproxy ]; } && inst=1
+			if [ "$inst" = "1" ]; then
+				printf '%s\n' "$tbls" | grep -qiE '(^|[[:space:]])homeproxy($|[[:space:]])' && run=1
+				[ "$run" = "0" ] && diag_proc_cmdline_has "homeproxy" && run=1
+			fi
+			;;
+		nikki)
+			{ [ -x /etc/init.d/nikki ] || [ -x /etc/init.d/mihomo ] || [ -f /etc/config/nikki ] || [ -f /etc/config/mihomo ]; } && inst=1
+			if [ "$inst" = "1" ]; then
+				pidof mihomo >/dev/null 2>&1 && run=1
+				[ "$run" = "0" ] && printf '%s\n' "$tbls" | grep -qiE '(^|[[:space:]])(nikki|mihomo)($|[[:space:]])' && run=1
+			fi
+			;;
+		adguardhome)
+			{ [ -x /etc/init.d/AdGuardHome ] || [ -x /etc/init.d/adguardhome ] || [ -f /etc/config/AdGuardHome ] || [ -f /etc/config/adguardhome ] || command -v AdGuardHome >/dev/null 2>&1; } && inst=1
+			[ "$inst" = "1" ] && pidof AdGuardHome >/dev/null 2>&1 && run=1
+			;;
+		smartdns)
+			{ [ -x /etc/init.d/smartdns ] || [ -f /etc/config/smartdns ]; } && inst=1
+			[ "$inst" = "1" ] && pidof smartdns >/dev/null 2>&1 && run=1
+			;;
+		mosdns)
+			{ [ -x /etc/init.d/mosdns ] || [ -f /etc/config/mosdns ]; } && inst=1
+			[ "$inst" = "1" ] && pidof mosdns >/dev/null 2>&1 && run=1
+			;;
+	esac
+	if [ "$run" = "1" ]; then echo "running"
+	elif [ "$inst" = "1" ]; then echo "stopped"
+	else echo "no"; fi
+}
+
+diag_nft_chain_rules() { # $1=nft_table_dump $2=chain_name
+	printf '%s\n' "$1" | awk -v ch="$2" '
+		$1 == "chain" && $2 == ch { in_c = 1; next }
+		in_c && /^[[:space:]]*\}/ { in_c = 0; next }
+		in_c && /comment "/ {
+			c = $0; sub(/.*comment "/, "", c); sub(/".*/, "", c)
+			p = 0; if (match($0, /packets [0-9]+/)) p = substr($0, RSTART + 8, RLENGTH - 8)
+			out = out (out ? " " : "") c "(" p ")"
+		}
+		END { print (out != "" ? out : "none") }'
+}
+
+diag_report() {
+	local st tier pm rel_desc rel_tgt kernel model ov_kb tmp_kb ov_mb tmp_mb
+	local has_fw4 nft_ver has_uhttpd tls_lib ssl_ver dnsm_ver ns_var nc_var fetch_tools
+	local uci_dns_port main_dp fo fo_hw ecm_st tbls oc_st ssr_st
+	local st_en st_mode st_app st_per jb_en jb_act jb_mode jb_pmode jb_rdy
+	local v6_ov v6_aaaa v6_mp v6_dr v6_da v6_dp v6_dl v6_l3s v6_l3a v6_u6 v6_oc4 v6_oc6
+	local warns last_err nft_dump set_summary log_lines c_line c_summary="" c_total=0 c_act=0
+
+	st="$(status_json)"
+	tier="$(pkg_tier_detect)"
+	pm="$(pkg_manager_detect)"
+
+	rel_desc=""; rel_tgt=""
+	if [ -r "$OPENWRT_RELEASE_FILE" ]; then
+		rel_desc="$(awk -F= '/^DISTRIB_DESCRIPTION=/ { v=$2; gsub(/^[\047"]|[\047"]$/, "", v); print v; exit }' "$OPENWRT_RELEASE_FILE")"
+		rel_tgt="$(awk -F= '/^DISTRIB_TARGET=/ { v=$2; gsub(/^[\047"]|[\047"]$/, "", v); print v; exit }' "$OPENWRT_RELEASE_FILE")"
+	fi
+	[ -n "$rel_desc" ] || rel_desc="unknown"
+	[ -n "$rel_tgt" ] || rel_tgt="unknown"
+	kernel="$(uname -r 2>/dev/null || echo unknown)"
+	model="$(tr -d '\r\n' < "$SYSINFO_MODEL_FILE" 2>/dev/null || true)"
+	[ -n "$model" ] || model="unknown"
+	ov_kb="$(dir_free_kb "$OVERLAY_DIR")"
+	tmp_kb="$(dir_free_kb "$TMP_DIR")"
+	ov_mb="$(awk -v k="$ov_kb" 'BEGIN { if (k < 0) print "n/a"; else printf "%.1f MB", k / 1024 }')"
+	tmp_mb="$(awk -v k="$tmp_kb" 'BEGIN { if (k < 0) print "n/a"; else printf "%.1f MB", k / 1024 }')"
+
+	command -v fw4 >/dev/null 2>&1 && has_fw4="yes" || has_fw4="no"
+	nft_ver="$(nft --version 2>/dev/null | head -n 1 | sed 's/^nftables //' || echo missing)"
+	[ -n "$nft_ver" ] || nft_ver="missing"
+	{ command -v uhttpd >/dev/null 2>&1 || [ -x /usr/sbin/uhttpd ]; } && has_uhttpd="yes" || has_uhttpd="no"
+	tls_lib="$(diag_tls_lib)"
+	ssl_ver="$(openssl version 2>/dev/null | awk '{print $1 " " $2}' || echo missing)"
+	[ -n "$ssl_ver" ] || ssl_ver="missing"
+	dnsm_ver="$(dnsmasq --version 2>/dev/null | head -n 1 | awk '{print $3}' || echo missing)"
+	[ -n "$dnsm_ver" ] || dnsm_ver="missing"
+	ns_var="$(diag_nslookup_variant)"
+	nc_var="$(nc_probe_mode)"
+	fetch_tools="$(http_fetch_tools)"
+
+	uci_dns_port="$(uci -q get dhcp.@dnsmasq[0].port)"
+	main_dp="$(main_dns_port)"
+	fo="$(uci -q get firewall.@defaults[0].flow_offloading)"
+	fo_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+	if [ -w "$ECM_DEFUNCT" ]; then ecm_st="active"
+	elif [ -e "$ECM_DEFUNCT" ]; then ecm_st="present"
+	else ecm_st="none"; fi
+
+	tbls="$(nft list tables 2>/dev/null || true)"
+	local oc_inst oc_run oc_core oc_mode oc_pmode oc_redir oc_p4 oc_p6
+	oc_inst="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.installed')"
+	oc_run="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.running')"
+	oc_core="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.core')"
+	oc_mode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.en_mode')"
+	oc_pmode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.proxy_mode')"
+	oc_redir="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.enable_redirect_dns')"
+	oc_p4="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.dns_hijack_v4_port')"
+	oc_p6="$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.openclash.dns_hijack_v6_port')"
+	if [ "$oc_run" = "true" ]; then
+		oc_st="running(core=${oc_core:-?},mode=${oc_mode:-?}/${oc_pmode:-?},dns_redir=${oc_redir:-?},hijack_v4=:${oc_p4:--},hijack_v6=:${oc_p6:--})"
+	elif [ "$oc_inst" = "true" ]; then
+		oc_st="stopped"
+	else
+		oc_st="no"
+	fi
+	if [ "$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.ssrplus.running')" = "true" ]; then ssr_st="running"
+	elif [ "$(printf '%s\n' "$st" | jsonfilter -q -e '@.integrations.ssrplus.installed')" = "true" ]; then ssr_st="stopped"
+	else ssr_st="no"; fi
+
+	st_en="$(printf '%s\n' "$st" | jsonfilter -q -e '@.enabled')"
+	st_mode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.mode')"
+	st_app="$(printf '%s\n' "$st" | jsonfilter -q -e '@.applied')"
+	st_per="$(printf '%s\n' "$st" | jsonfilter -q -e '@.persisted')"
+	jb_en="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.enabled')"
+	jb_act="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.active')"
+	jb_mode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.mode')"
+	jb_pmode="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.payload_mode')"
+	jb_rdy="$(printf '%s\n' "$st" | jsonfilter -q -e '@.jb_host.root_ready')"
+
+	v6_ov="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.overall')"
+	v6_aaaa="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.aaaa_test')"
+	v6_mp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.main_dns_port')"
+	v6_dr="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_rule')"
+	v6_da="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_active')"
+	v6_dp="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_packets')"
+	v6_dl="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.dns_v6_leaked_dropped')"
+	v6_l3s="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.l3_v6_scope')"
+	v6_l3a="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.l3_v6_active')"
+	v6_u6="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.l3_v6_count')"
+	v6_oc4="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.oc_v4_hijack_ok')"
+	v6_oc6="$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.oc_v6_hijack_ok')"
+
+	warns="$(printf '%s\n' "$st" | jsonfilter -q -e '@.warnings[*]' | tr '\n' ',' | sed 's/,$//')"
+	last_err="$(head -c 200 "$STATE_DIR/error" 2>/dev/null | tr '\r\n' '  ')"
+
+	# Summarize only managed/detected PS5 consoles (never dump full DHCP client table)
+	while IFS= read -r c_line; do
+		[ -n "$c_line" ] || continue
+		local cm ci cjb cact
+		cm="$(printf '%s\n' "$c_line" | jsonfilter -q -e '@.mac')"
+		ci="$(printf '%s\n' "$c_line" | jsonfilter -q -e '@.ip')"
+		cjb="$(printf '%s\n' "$c_line" | jsonfilter -q -e '@.jb_state')"
+		cact="$(printf '%s\n' "$c_line" | jsonfilter -q -e '@.active')"
+		c_total=$((c_total + 1))
+		[ "$cact" = "true" ] && c_act=$((c_act + 1))
+		c_summary="${c_summary:+$c_summary, }${cm}@${ci}(jb=${cjb:-?},act=${cact:-false})"
+	done <<EOF
+$(printf '%s\n' "$st" | jsonfilter -q -e '@.consoles[*]')
+EOF
+
+	nft_dump="$(nft list table inet "$TABLE" 2>/dev/null || true)"
+	if [ -n "$nft_dump" ]; then
+		set_summary="lan_if=$(set_count lan_if) consoles=$(set_count consoles) console_ips=$(set_count console_ips) repeater=$(set_count repeater_macs) jb_ips=$(set_count jb_router_ips) doh4=$(set_count doh4) doh6=$(set_count doh6) upd4=$(set_count upd4) upd6=$(set_count upd6)"
+	else
+		set_summary="table_not_loaded"
+	fi
+
+	log_lines=""
+	if command -v logread >/dev/null 2>&1; then
+		log_lines="$(logread -e ps5block 2>/dev/null | tail -n 15)"
+	fi
+
+	{
+		echo "# ps5block Sanitized Diagnostic Report"
+		echo "Generated: $(date -u '+%Y-%m-%d %H:%M:%S UTC') | ps5block: $VERSION (tier=$tier, pkgmgr=$pm)"
+		echo ""
+		echo "## 1. System & Storage"
+		echo "- Release: $rel_desc | Target: $rel_tgt | Kernel: $kernel"
+		echo "- Model: $model"
+		echo "- Free Space: /overlay=$ov_mb (${ov_kb} KB) | /tmp=$tmp_mb (${tmp_kb} KB)"
+		echo ""
+		echo "## 2. Core Dependencies & Tool Variants"
+		echo "- fw4=$has_fw4 | nft=$nft_ver | uhttpd=$has_uhttpd | tls_lib=$tls_lib | openssl=$ssl_ver"
+		echo "- dnsmasq=$dnsm_ver | nslookup=$ns_var | nc=$nc_var | pkgmgr=$pm | fetch=$fetch_tools"
+		echo ""
+		echo "## 3. DNS / Network / Coexisting Plugins (No Secrets)"
+		echo "- Main DNS port: uci=${uci_dns_port:-unset} effective=$main_dp | LAN IPv6: ra=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_ra') dhcpv6=$(printf '%s\n' "$st" | jsonfilter -q -e '@.ipv6_check.lan_dhcpv6')"
+		echo "- Offload: flow_offloading=${fo:-0} flow_offloading_hw=${fo_hw:-0} qca_ecm=$ecm_st"
+		echo "- Listeners (:53 / :5553):"
+		diag_listener_lines | while IFS= read -r l; do [ -n "$l" ] && echo "  - $l"; done
+		echo "- OpenClash: $oc_st"
+		echo "- Other Plugins: PassWall=$(diag_plugin_state passwall "$tbls") PassWall2=$(diag_plugin_state passwall2 "$tbls") HomeProxy=$(diag_plugin_state homeproxy "$tbls") Nikki/Mihomo=$(diag_plugin_state nikki "$tbls") SSR+=$ssr_st AdGuardHome=$(diag_plugin_state adguardhome "$tbls") SmartDNS=$(diag_plugin_state smartdns "$tbls") MosDNS=$(diag_plugin_state mosdns "$tbls")"
+		echo ""
+		echo "## 4. ps5block Runtime, IPv6 Check & Recent Logs"
+		echo "- State: enabled=$st_en mode=$st_mode applied=$st_app persisted=$st_per jb_host=$jb_en(active=$jb_act,mode=$jb_mode,payload=$jb_pmode,root_ready=$jb_rdy)"
+		echo "- Consoles (OUI-masked): total=$c_total active=$c_act [${c_summary:-none}]"
+		echo "- IPv6 Check: overall=$v6_ov aaaa=$v6_aaaa(:${v6_mp:-53}) dns_v6=$v6_dr(active=$v6_da,pkts=$v6_dp,leak=$v6_dl) l3_v6=$v6_l3s(active=$v6_l3a,upd6=$v6_u6) oc_v4_ok=$v6_oc4 oc_v6_ok=$v6_oc6"
+		echo "- Warnings: ${warns:-none}"
+		echo "- Last Error: ${last_err:-none}"
+		echo "- nft inet $TABLE sets: $set_summary"
+		if [ -n "$nft_dump" ]; then
+			echo "- nft chain dns_redirect: $(diag_nft_chain_rules "$nft_dump" dns_redirect)"
+			echo "- nft chain block: $(diag_nft_chain_rules "$nft_dump" block)"
+			echo "- nft chain forward_guard: $(diag_nft_chain_rules "$nft_dump" forward_guard)"
+		else
+			echo "- nft chains: table inet $TABLE not loaded"
+		fi
+		echo "- Recent logread (last 15 ps5block lines):"
+		if [ -n "$log_lines" ]; then
+			printf '%s\n' "$log_lines" | while IFS= read -r ll; do [ -n "$ll" ] && echo "  $ll"; done
+		else
+			echo "  (no ps5block log lines)"
+		fi
+	} | sanitize_diag_text
+}
+
+diag_report_json() {
+	local rep lcnt tier pm now
+	rep="$(diag_report)"
+	lcnt="$(printf '%s\n' "$rep" | wc -l | tr -d '[:space:]')"
+	case "$lcnt" in ''|*[!0-9]*) lcnt=0 ;; esac
+	tier="$(pkg_tier_detect)"
+	pm="$(pkg_manager_detect)"
+	now="$(date +%s)"
+	json_init
+	json_add_int result 0
+	json_add_string version "$VERSION"
+	json_add_string tier "$tier"
+	json_add_string pkg_manager "$pm"
+	json_add_int generated_at "$now"
+	json_add_int line_count "$lcnt"
+	json_add_string report "$rep"
+	json_dump
+}
+
 usage() {
 	cat <<EOF
 ps5block $VERSION - PlayStation 5 update blocker (QWRT / OpenClash edition)
@@ -3209,6 +4269,11 @@ Usage: ps5block <command>
   apply                           (re)apply rules, persist to fw4, flush QCA ECM
   status                          human-readable status
   status-json                     status JSON for LuCI/scripts
+  diag-report                     export compact sanitized Markdown diagnostic report
+  diag-report-json                sanitized diagnostic report wrapped as JSON
+  update-check [force]            check whitelisted release-manifest.json for updates (JSON)
+  update-start                    start detached background SHA-256 verified package upgrade (JSON)
+  update-status                   inspect detached background upgrade progress and log (JSON)
   detect                          list detected PlayStation consoles
   add <MAC|IP> [name] [IP]        add a console manually
   exclude <MAC|IP>                exclude a console from blocking
@@ -3264,6 +4329,12 @@ case "$cmd" in
 	extra-send)        with_lock extra_send_json "$1" "$2" ;;
 	status)        status_text ;;
 	status-json)   status_json ;;
+	diag-report)   diag_report ;;
+	diag-report-json) diag_report_json ;;
+	update-check)  update_check_json "$1" ;;
+	update-start)  update_start_json ;;
+	update-status) update_status_json ;;
+	_update-worker) update_worker_run ;;
 	detect)        detect_consoles | awk 'BEGIN { print "MAC               IP               HOSTNAME             BY       ONLINE  REPEATER" }
 	                   { printf "%-17s %-16s %-20s %-8s %-7s %s\n", $1, $2, $3, $4, $5, $7 }' ;;
 	add)           console_set "$1" 1 "$2" "$3" && with_lock do_apply ;;

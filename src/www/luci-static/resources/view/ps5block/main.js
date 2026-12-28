@@ -26,6 +26,10 @@ var callJbPayloadSend = rpc.declare({ object: 'ps5block', method: 'jb_payload_se
 var callPldmgrEnsureZh = rpc.declare({ object: 'ps5block', method: 'pldmgr_ensure_zh', params: [ 'target', 'mode' ], expect: { '': {} } });
 var callPldmgrEnsureFtp = rpc.declare({ object: 'ps5block', method: 'pldmgr_ensure_ftp', params: [ 'target', 'mode' ], expect: { '': {} } });
 var callExtraSend = rpc.declare({ object: 'ps5block', method: 'extra_send', params: [ 'target', 'extra' ], expect: { '': {} } });
+var callDiagReport = rpc.declare({ object: 'ps5block', method: 'diag_report', expect: { '': {} } });
+var callUpdateCheck = rpc.declare({ object: 'ps5block', method: 'update_check', params: [ 'force' ], expect: { '': {} } });
+var callUpdateStart = rpc.declare({ object: 'ps5block', method: 'update_start', expect: { '': {} } });
+var callUpdateStatus = rpc.declare({ object: 'ps5block', method: 'update_status', expect: { '': {} } });
 
 var PAYLOAD_PATH = '/tmp/ps5block-payload/upload.bin';
 
@@ -74,8 +78,80 @@ var PAGE_CSS = [
 	'.ps5jb-chip { display: inline-block; padding: 2px 7px; margin: 2px 2px 2px 0; border-radius: 4px; font-size: .86em; font-family: monospace; border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.12); }',
 	'.ps5jb-chip.is-accent { border-color: rgba(46,125,50,.55); background: rgba(46,125,50,.18); }',
 	'.ps5jb-chip.is-info { border-color: rgba(21,101,192,.55); background: rgba(21,101,192,.18); }',
+	'.ps5jb-diag-text { width: 100%; min-height: 360px; font-family: monospace; font-size: 12px; line-height: 1.45; padding: 10px; box-sizing: border-box; border: 1px solid rgba(128,128,128,.35); border-radius: 6px; background: rgba(128,128,128,.06); color: inherit; resize: vertical; }',
+	'.ps5jb-upd-log { max-height: 180px; overflow: auto; font-family: monospace; font-size: 12px; line-height: 1.4; padding: 8px 10px; margin: 8px 0 0; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: rgba(128,128,128,.06); white-space: pre-wrap; word-break: break-word; }',
+	'.ps5jb-progress-track { width: 100%; height: 8px; border-radius: 4px; background: rgba(128,128,128,.2); overflow: hidden; margin-top: 8px; }',
+	'.ps5jb-progress-bar { height: 100%; border-radius: 4px; background: #1565c0; transition: width .25s ease; }',
 	'@media (max-width: 640px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } }'
 ].join('\n');
+
+/* HTTP LAN-safe clipboard copy: uses navigator.clipboard on HTTPS and falls back to execCommand('copy') over plain HTTP. */
+function copyTextCompat(text) {
+	var str = String(text || '');
+	function execCopyFallback() {
+		try {
+			var ta = document.createElement('textarea');
+			ta.value = str;
+			ta.setAttribute('readonly', 'readonly');
+			ta.style.position = 'fixed';
+			ta.style.top = '-9999px';
+			ta.style.left = '-9999px';
+			ta.style.opacity = '0';
+			document.body.appendChild(ta);
+			ta.focus();
+			ta.select();
+			try { ta.setSelectionRange(0, str.length); } catch (e) {}
+			var ok = document.execCommand && document.execCommand('copy');
+			document.body.removeChild(ta);
+			return !!ok;
+		} catch (e) {
+			return false;
+		}
+	}
+	if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+		return navigator.clipboard.writeText(str).then(function() { return true; }).catch(function() {
+			return execCopyFallback();
+		});
+	}
+	return Promise.resolve(execCopyFallback());
+}
+
+function downloadTextFile(filename, text) {
+	try {
+		var blob = new Blob([ String(text || '') ], { type: 'text/plain;charset=utf-8' });
+		var url = URL.createObjectURL(blob);
+		var a = document.createElement('a');
+		a.href = url;
+		a.download = filename;
+		document.body.appendChild(a);
+		a.click();
+		document.body.removeChild(a);
+		setTimeout(function() { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+		return true;
+	} catch (e) {
+		return false;
+	}
+}
+
+function pickUpdateNote(meta) {
+	if (!meta) return '';
+	var lang = (typeof L !== 'undefined' && L.env && L.env.lang)
+		? String(L.env.lang)
+		: String((document.documentElement && document.documentElement.lang) || navigator.language || '');
+	if (/^zh/i.test(lang)) return meta.notes_zh || meta.notes_en || '';
+	return meta.notes_en || meta.notes_zh || '';
+}
+
+function fmtKb(kb) {
+	kb = Number(kb);
+	if (isNaN(kb) || kb < 0) return '-';
+	if (kb >= 1024) return (kb / 1024).toFixed(1) + ' MB';
+	return kb + ' KB';
+}
+
+function tierLabel(tier) {
+	return tier === 'core' ? _('Core (-core, blob-free)') : _('Standard (all-in-one)');
+}
 
 function badge(kind, text, title) {
 	var attrs = {
@@ -295,6 +371,12 @@ return view.extend({
 	payloadTarget: '',
 	customIp: '',
 	routerUploadName: '',
+	lastStatus: null,
+	updateCheckData: null,
+	updateChecking: false,
+	updateRunState: null,
+	updatePollTimer: null,
+	updateDisconnects: 0,
 
 	load: function() {
 		try {
@@ -307,6 +389,299 @@ return view.extend({
 			callStatus().catch(function(e) { return { _error: String(e) }; }),
 			uci.load('ps5block')
 		]);
+	},
+
+	refreshUpdateCardDom: function() {
+		var el = document.getElementById('ps5jb-update-card');
+		if (el && this.lastStatus)
+			dom.content(el, this.renderUpdateCard(this.lastStatus));
+		var h = document.getElementById('ps5jb-hero');
+		if (h && this.lastStatus)
+			dom.content(h, this.renderHero(this.lastStatus));
+	},
+
+	openDiagReport: function() {
+		return callDiagReport().then(function(reply) {
+			if (!reply || !reply.report) {
+				ui.addNotification(null, E('p', [ _('Failed to generate diagnostic report.') ]), 'danger');
+				return;
+			}
+			var reportText = String(reply.report);
+			var fname = 'ps5block-diag-' + (reply.version || 'report') + '.txt';
+			var statusMsg = E('span', { 'class': 'ps5jb-meta' },
+				_('%d lines · Tier: %s · Package manager: %s').format(
+					reply.line_count || reportText.split('\n').length,
+					tierLabel(reply.tier),
+					reply.pkg_manager || 'unknown'
+				));
+			var ta = E('textarea', {
+				'id': 'ps5jb-diag-textarea',
+				'class': 'ps5jb-diag-text',
+				'readonly': 'readonly',
+				'spellcheck': 'false'
+			}, reportText);
+
+			ui.showModal(_('Sanitized Diagnostic Report'), [
+				E('p', { 'style': 'margin:0 0 8px;opacity:.88' },
+					_('Public IPv4/IPv6 prefixes have been scrubbed to <PUBLIC_V4>/<PUBLIC_V6> and MAC addresses masked to OUI prefix. No proxy subscriptions, credentials, or full DHCP tables are included.')),
+				ta,
+				E('div', { 'style': 'margin-top:8px' }, statusMsg),
+				E('div', { 'class': 'ps5jb-actions', 'style': 'justify-content:flex-end;margin-top:12px' }, [
+					E('button', {
+						'class': 'cbi-button cbi-button-apply',
+						'click': function(ev) {
+							ev.preventDefault();
+							copyTextCompat(reportText).then(function(copied) {
+								if (copied) {
+									ui.addNotification(null, E('p', [ _('Sanitized diagnostic report copied to clipboard.') ]), 'info');
+								} else {
+									try { ta.focus(); ta.select(); } catch (e) {}
+									ui.addNotification(null, E('p', [ _('Browser blocked automatic copy; text is selected for Ctrl+C, or click "Download .txt".') ]), 'warning');
+								}
+							});
+						}
+					}, _('Copy Report')),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'click': function(ev) {
+							ev.preventDefault();
+							try { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } catch (e) {}
+						}
+					}, _('Select All')),
+					E('button', {
+						'class': 'cbi-button',
+						'click': function(ev) {
+							ev.preventDefault();
+							downloadTextFile(fname, reportText);
+						}
+					}, _('Download .txt')),
+					E('button', {
+						'class': 'cbi-button',
+						'click': function(ev) {
+							ev.preventDefault();
+							ui.hideModal();
+						}
+					}, _('Close'))
+				])
+			]);
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('Failed to generate diagnostic report: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
+		});
+	},
+
+	checkForUpdates: function(force) {
+		var self = this;
+		if (self.updateChecking) return Promise.resolve();
+		if (force && self.updateRunState && [ 'done', 'failed' ].indexOf(self.updateRunState.state) !== -1)
+			self.updateRunState = null;
+		self.updateChecking = true;
+		self.refreshUpdateCardDom();
+		return callUpdateCheck(!!force).then(function(reply) {
+			self.updateChecking = false;
+			if (reply && typeof reply === 'object') {
+				self.updateCheckData = reply;
+				if (force && reply.result !== 0 && reply.error)
+					ui.addNotification(null, E('p', [ _('Update check failed: %s').format(reply.error) ]), 'warning');
+			}
+			self.refreshUpdateCardDom();
+		}).catch(function(e) {
+			self.updateChecking = false;
+			if (force) {
+				self.updateCheckData = { result: 1, error: String((e && e.message) || e || 'network error') };
+				ui.addNotification(null, E('p', [ _('Update check failed: %s').format(self.updateCheckData.error) ]), 'warning');
+			}
+			self.refreshUpdateCardDom();
+		});
+	},
+
+	stopUpdatePolling: function() {
+		if (this.updatePollTimer) {
+			clearTimeout(this.updatePollTimer);
+			this.updatePollTimer = null;
+		}
+	},
+
+	pollUpdateProgress: function() {
+		var self = this;
+		self.stopUpdatePolling();
+		return callUpdateStatus().then(function(ust) {
+			self.updateDisconnects = 0;
+			self.updateRunState = ust || null;
+			var state = ust && ust.state;
+			if (state === 'done') {
+				if (self.updateCheckData) self.updateCheckData.update_available = false;
+				self.refreshUpdateCardDom();
+				ui.addNotification(null, E('p', [ _('Upgrade finished. Please reload this page to load the new LuCI interface.') ]), 'info');
+				return;
+			}
+			if (state === 'failed' || state === 'idle') {
+				self.refreshUpdateCardDom();
+				return;
+			}
+			self.refreshUpdateCardDom();
+			self.updatePollTimer = setTimeout(function() { self.pollUpdateProgress(); }, 1500);
+		}).catch(function() {
+			/* Tolerate transient XHR drops while postinst reloads/restarts rpcd. */
+			self.updateDisconnects++;
+			self.refreshUpdateCardDom();
+			if (self.updateDisconnects <= 4) {
+				self.updatePollTimer = setTimeout(function() { self.pollUpdateProgress(); }, 2000);
+			} else {
+				self.stopUpdatePolling();
+				ui.addNotification(null, E('p', [ _('Connection was interrupted while rpcd restarted. Wait a few seconds and reload the page to verify the new version.') ]), 'warning');
+			}
+		});
+	},
+
+	startOneClickUpdate: function() {
+		var self = this;
+		var meta = self.updateCheckData || {};
+		var confirmLines = [
+			_('Start background upgrade to v%s?').format(meta.latest_version || '?'),
+			'',
+			_('• Package tier: %s (%s)').format(tierLabel(meta.tier), meta.pkg_manager || 'opkg'),
+			_('• File: %s (%s)').format(meta.asset_name || '-', fmtBytes(meta.asset_size || 0)),
+			_('• The router downloads strictly from official whitelisted URLs and verifies SHA-256 before installing.'),
+			_('• LuCI / rpcd may briefly reconnect during installation; do not power off the router.')
+		];
+		if (!window.confirm(confirmLines.join('\n')))
+			return Promise.resolve();
+
+		return callUpdateStart().then(function(reply) {
+			if (reply && (reply.result === 0 || reply.status === 'busy')) {
+				self.updateDisconnects = 0;
+				self.updateRunState = {
+					state: 'starting',
+					progress: 5,
+					target_version: meta.latest_version || '',
+					message: _('Starting detached background update...')
+				};
+				self.refreshUpdateCardDom();
+				self.updatePollTimer = setTimeout(function() { self.pollUpdateProgress(); }, 800);
+				return;
+			}
+			ui.addNotification(null, E('p', [ _('Unable to start upgrade: %s').format((reply && (reply.error || reply.status)) || '?') ]), 'danger');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('Unable to start upgrade: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
+		});
+	},
+
+	renderUpdateCard: function(st) {
+		var self = this;
+		var curVer = (st && st.version) || '?';
+		var curTier = (self.updateCheckData && self.updateCheckData.tier) || (st && st.tier) || 'standard';
+		var curPm = (self.updateCheckData && self.updateCheckData.pkg_manager) || (st && st.pkg_manager) || 'opkg';
+		var checkMeta = self.updateCheckData;
+		var runSt = self.updateRunState;
+		var runState = (runSt && runSt.state) || 'idle';
+		var isRunning = [ 'starting', 'checking', 'downloading', 'verifying', 'installing' ].indexOf(runState) !== -1;
+
+		var stBadge;
+		if (isRunning) stBadge = badge('info', _('Upgrading...'));
+		else if (runState === 'done') stBadge = badge('ok', _('Upgrade complete'));
+		else if (runState === 'failed') stBadge = badge('bad', _('Upgrade failed'));
+		else if (self.updateChecking) stBadge = badge('info', _('Checking...'));
+		else if (checkMeta && checkMeta.result === 0 && checkMeta.update_available) stBadge = badge('warn', _('New version: v%s').format(checkMeta.latest_version));
+		else if (checkMeta && checkMeta.result === 0) stBadge = badge('ok', _('Up to date'));
+		else if (checkMeta && checkMeta.result !== 0) stBadge = badge('warn', _('Check failed'));
+		else stBadge = badge('off', _('Not checked'));
+
+		var body = [
+			E('div', { 'class': 'ps5jb-hero-top' }, [
+				E('strong', {}, _('Software Update')),
+				stBadge
+			]),
+			E('div', { 'class': 'ps5jb-console-meta', 'style': 'margin-top:6px' }, [
+				E('span', {}, [ _('Installed: '), E('strong', {}, 'v' + curVer) ]),
+				E('span', {}, [ _('Package tier: '), E('strong', {}, tierLabel(curTier)) ]),
+				E('span', {}, [ _('Package manager: '), E('code', {}, curPm) ])
+			])
+		];
+
+		if (checkMeta && checkMeta.result === 0) {
+			var noteText = pickUpdateNote(checkMeta);
+			var shortSha = checkMeta.asset_sha256 ? (String(checkMeta.asset_sha256).slice(0, 16) + '…') : '-';
+			var spaceLine = _('/tmp free %s (need %s) · /overlay free %s (need %s)').format(
+				fmtKb(checkMeta.tmp_free_kb), fmtKb(checkMeta.tmp_need_kb),
+				fmtKb(checkMeta.overlay_free_kb), fmtKb(checkMeta.overlay_need_kb)
+			);
+			body.push(E('div', { 'style': 'margin-top:8px;font-size:.92em;line-height:1.5' }, [
+				E('div', {}, [
+					_('Latest release: '), E('strong', {}, 'v' + (checkMeta.latest_version || curVer)),
+					checkMeta.cached ? (' · ' + _('cached')) : '',
+					checkMeta.checked_at ? (' · ' + fmtTime(checkMeta.checked_at)) : ''
+				]),
+				noteText ? E('div', { 'style': 'opacity:.88;margin-top:2px' }, noteText) : '',
+				checkMeta.asset_name ? E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
+					_('Matched package: '), E('code', {}, checkMeta.asset_name),
+					' (', fmtBytes(checkMeta.asset_size || 0), ' · SHA-256 ', E('code', {}, shortSha), ')'
+				]) : '',
+				E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
+					spaceLine, ' ',
+					checkMeta.space_ok ? badge('ok', _('Space OK')) : badge('bad', _('Low disk space'))
+				])
+			]));
+		} else if (checkMeta && checkMeta.result !== 0 && checkMeta.error) {
+			body.push(E('div', { 'class': 'alert-message warning', 'style': 'margin:8px 0 0' }, [ checkMeta.error ]));
+		}
+
+		if (isRunning || runState === 'done' || runState === 'failed') {
+			var pct = Math.max(0, Math.min(100, Number((runSt && runSt.progress) || 0)));
+			var barColor = runState === 'failed' ? STATE_COLORS.bad : (runState === 'done' ? STATE_COLORS.ok : STATE_COLORS.info);
+			var msgText = (runSt && runSt.message) || '';
+			if (self.updateDisconnects > 0 && isRunning)
+				msgText = _('Router rpcd is restarting during upgrade; reconnecting (%d/4)...').format(self.updateDisconnects);
+			body.push(E('div', { 'style': 'margin-top:10px' }, [
+				E('div', { 'style': 'font-size:.92em' }, [
+					E('strong', {}, msgText || runState),
+					' (', String(pct), '%)'
+				]),
+				E('div', { 'class': 'ps5jb-progress-track' }, [
+					E('div', { 'class': 'ps5jb-progress-bar', 'style': 'width:' + pct + '%;background:' + barColor })
+				]),
+				(runState === 'failed' && runSt && runSt.error)
+					? E('div', { 'class': 'alert-message error', 'style': 'margin:8px 0 0' }, [ runSt.error ])
+					: '',
+				(runSt && runSt.log)
+					? E('pre', { 'class': 'ps5jb-upd-log' }, [ runSt.log ])
+					: ''
+			]));
+		}
+
+		var btns = [
+			E('button', {
+				'class': 'cbi-button cbi-button-action',
+				'disabled': (self.updateChecking || isRunning) ? 'disabled' : null,
+				'click': ui.createHandlerFn(self, function() { return self.checkForUpdates(true); })
+			}, self.updateChecking ? _('Checking...') : _('Check for Updates'))
+		];
+		if (!isRunning && runState !== 'done' && checkMeta && checkMeta.result === 0 && checkMeta.update_available) {
+			btns.push(E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'disabled': !checkMeta.space_ok ? 'disabled' : null,
+				'click': ui.createHandlerFn(self, function() { return self.startOneClickUpdate(); })
+			}, _('Upgrade Now')));
+		}
+		if (runState === 'done') {
+			btns.push(E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': function(ev) {
+					ev.preventDefault();
+					window.location.href = window.location.pathname + '?_=' + Date.now();
+				}
+			}, _('Reload Page')));
+		}
+		if (checkMeta && checkMeta.release_url && /^https:\/\/github\.com\/sumuen\/qwrt-ps5-jailbreak\//.test(String(checkMeta.release_url))) {
+			btns.push(E('a', {
+				'class': 'cbi-button',
+				'href': checkMeta.release_url,
+				'target': '_blank',
+				'rel': 'noopener'
+			}, _('Release Notes')));
+		}
+		body.push(E('div', { 'class': 'ps5jb-actions' }, btns));
+
+		return E('div', { 'class': 'ps5jb-card', 'style': 'margin-bottom:14px' }, body);
 	},
 
 	switchTab: function(tabId) {
@@ -623,6 +998,8 @@ return view.extend({
 		}
 		if (st.enabled && !global && R.active)
 			pills.push(pill('warn', _('Repeater shield'), _('Active')));
+		if (this.updateCheckData && this.updateCheckData.result === 0 && this.updateCheckData.update_available)
+			pills.push(pill('info', _('Update'), 'v' + this.updateCheckData.latest_version));
 
 		var actionBtns = [];
 		if (!st.enabled) {
@@ -673,6 +1050,16 @@ return view.extend({
 					return callRepeaterBlock(false).then(function() { window.location.reload(); });
 				})
 			}, _('Turn Off Repeater Shield')));
+		}
+
+		if (this.updateCheckData && this.updateCheckData.result === 0 && this.updateCheckData.update_available) {
+			actionBtns.push(E('button', {
+				'class': 'cbi-button cbi-button-action',
+				'click': function(ev) {
+					ev.preventDefault();
+					self.switchTab('diagnostics');
+				}
+			}, _('View Update')));
 		}
 
 		var cardChildren = [
@@ -1401,7 +1788,13 @@ return view.extend({
 						ui.addNotification(null, E('p', _('Refreshing update server IP list in background.')), 'info');
 					});
 				})
-			}, _('Refresh update IP list'))
+			}, _('Refresh update IP list')),
+			E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': ui.createHandlerFn(this, function() {
+					return self.openDiagReport();
+				})
+			}, _('Export Sanitized Diagnostics'))
 		];
 		if (st.enabled && !global && (showRepeater || R.enabled)) {
 			diagActions.push(E('button', {
@@ -1425,6 +1818,7 @@ return view.extend({
 		}
 
 		out.push(
+			E('div', { 'id': 'ps5jb-update-card' }, self.renderUpdateCard(st)),
 			E('h3', { 'style': 'margin-top:4px' }, _('Jailbreak Host Service')),
 			E('div', { 'class': 'ps5jb-table-wrap' }, [ jbTable ]),
 			E('div', { 'class': 'ps5jb-actions', 'style': 'margin-bottom:16px' }, diagActions)
@@ -1604,6 +1998,7 @@ return view.extend({
 	updateStatus: function(forceRefresh) {
 		var self = this;
 		return callStatus().then(function(st) {
+			self.lastStatus = st;
 			var h = document.getElementById('ps5jb-hero');
 			if (h) dom.content(h, self.renderHero(st));
 			var ov = document.getElementById('ps5jb-overview-live');
@@ -1620,6 +2015,7 @@ return view.extend({
 
 	render: function(data) {
 		var st = data[0], self = this, m, s, o;
+		this.lastStatus = st;
 
 		m = new form.Map('ps5block', null, null);
 
@@ -1802,6 +2198,16 @@ return view.extend({
 			o.value(rm, String(rm).toUpperCase());
 		});
 
+		o = s.taboption('advanced', form.Flag, 'update_auto_check', _('Silent update check (24h cache)'),
+			_('Optional (off by default). Silently checks for new releases at most once every 24 hours using a /tmp cache without blocking page rendering.'));
+		o.default = '0';
+		o.rmempty = false;
+
+		o = s.taboption('advanced', form.Value, 'update_mirror_prefix', _('GitHub download mirror prefix (optional)'),
+			_('Optional HTTPS proxy prefix (e.g. https://ghfast.top/) prepended only to verified official GitHub Release downloads, with automatic direct fallback.'));
+		o.placeholder = 'https://ghfast.top/';
+		o.rmempty = true;
+
 		/* ---------- Manual Consoles Grid ---------- */
 		s = m.section(form.GridSection, 'console', _('Manual PS5 List'),
 			_('Add a PS5 by fixed IP and/or MAC address, or uncheck Enabled to exclude a console.'));
@@ -1836,6 +2242,23 @@ return view.extend({
 
 		return m.render().then(function(mapEl) {
 			poll.add(function() { return self.updateStatus(); }, 10);
+
+			/* Non-blocking post-render hooks: resume active update progress and optionally run 24h cached update check. */
+			setTimeout(function() {
+				callUpdateStatus().then(function(ust) {
+					if (!ust || !ust.state || ust.state === 'idle') return;
+					var activeStates = [ 'starting', 'checking', 'downloading', 'verifying', 'installing' ];
+					var isActive = activeStates.indexOf(ust.state) !== -1;
+					var stillNeedsReload = ust.state === 'done' && ust.target_version && st && st.version && ust.target_version !== st.version;
+					if (isActive || ust.state === 'failed' || stillNeedsReload) {
+						self.updateRunState = ust;
+						self.refreshUpdateCardDom();
+						if (isActive) self.pollUpdateProgress();
+					}
+				}).catch(function() {});
+				if (uci.get('ps5block', 'main', 'update_auto_check') === '1')
+					self.checkForUpdates(false);
+			}, 300);
 
 			var tabDefs = [
 				[ 'overview', _('Jailbreak Overview') ],

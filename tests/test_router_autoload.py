@@ -345,7 +345,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.3.1")
+        self.assertEqual(ver_proc.stdout.strip(), "2.3.2")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -1995,6 +1995,731 @@ class TestFrontendAndUiContracts(unittest.TestCase):
         self.assertIn("Padavan", zh)
         self.assertIn("Asuswrt-Merlin", en)
         self.assertIn("Padavan", en)
+        # v2.3.2 1-line SSH pre-check command present in both bilingual READMEs
+        self.assertIn("/etc/openwrt_release", zh)
+        self.assertIn("/etc/openwrt_release", en)
+        self.assertIn("ps5block diag-report", zh)
+        self.assertIn("ps5block diag-report", en)
+
+    def test_luci_v232_diag_and_update_contracts(self) -> None:
+        luci_src = LUCI_MAIN_JS.read_text(encoding="utf-8")
+        rpcd_src = (REPO_ROOT / "src/usr/libexec/rpcd/ps5block").read_text(encoding="utf-8")
+        acl_data = json.loads(
+            (REPO_ROOT / "src/usr/share/rpcd/acl.d/luci-app-ps5block.json").read_text(encoding="utf-8")
+        )
+        read_methods = set(acl_data["luci-app-ps5block"]["read"]["ubus"]["ps5block"])
+        write_methods = set(acl_data["luci-app-ps5block"]["write"]["ubus"]["ps5block"])
+        self.assertTrue({"diag_report", "update_check", "update_status"}.issubset(read_methods))
+        self.assertIn("update_start", write_methods)
+        self.assertNotIn("update_start", read_methods)
+        self.assertIn('"update_start": {}', rpcd_src)
+
+        for token in (
+            "method: 'diag_report'",
+            "method: 'update_check'",
+            "method: 'update_start', expect:",
+            "method: 'update_status'",
+            "copyTextCompat",
+            "execCommand('copy')",
+            "Download .txt",
+            "Export Sanitized Diagnostics",
+            "update_auto_check",
+            "update_mirror_prefix",
+            "updateDisconnects",
+            "Reload Page",
+        ):
+            self.assertIn(token, luci_src, f"LuCI main.js missing v2.3.2 token {token!r}")
+
+
+class TestDiagReportAndSelfUpdate(unittest.TestCase):
+    """v2.3.2 tests for sanitized diag-report export, release-manifest.json, and detached background upgrade."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="ps5jb-v232-test-")
+        self.base = Path(self.tmpdir.name)
+        self.mock_bin = self.base / "bin"
+        self.state_dir = self.base / "state"
+        self.tmp_dir = self.base / "tmp"
+        self.overlay_dir = self.base / "overlay"
+        self.lock_dir = self.base / "lock/ps5block-update.lock"
+        self.jb_default_root = self.base / "jb-default-www"
+        self.uci_file = self.base / "uci.kv"
+        self.mock_bin.mkdir()
+        self.state_dir.mkdir()
+        self.tmp_dir.mkdir()
+        self.overlay_dir.mkdir()
+        self.jb_default_root.mkdir()
+        (self.jb_default_root / "index.html").write_text("<html>std</html>", encoding="utf-8")
+        self.uci_file.write_text("", encoding="utf-8")
+
+        # Faithful multiline-safe jshn.sh shim (mirrors OpenWrt libubox jshn -w escaping)
+        self.jshn_shim = self.base / "jshn-v232.sh"
+        self.jshn_shim.write_text(
+            "#!/bin/sh\n"
+            "JSHN_PY='import base64, json, sys\n"
+            "root = {}; stack = [root]\n"
+            "for line in sys.stdin.read().splitlines():\n"
+            "    if not line: continue\n"
+            "    parts = line.split(\"\\t\", 2)\n"
+            "    kind = parts[0]\n"
+            "    if kind == \"obj\":\n"
+            "        node = {}; cur = stack[-1]\n"
+            "        (cur.append(node) if isinstance(cur, list) else cur.__setitem__(parts[1], node))\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"arr\":\n"
+            "        node = []; cur = stack[-1]\n"
+            "        (cur.append(node) if isinstance(cur, list) else cur.__setitem__(parts[1], node))\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"pop\":\n"
+            "        stack.pop()\n"
+            "    else:\n"
+            "        k = parts[1]; raw = base64.b64decode(parts[2]).decode(\"utf-8\", \"replace\") if len(parts) > 2 else \"\"\n"
+            "        if kind == \"int\": val = int(raw) if raw.lstrip(\"-\").isdigit() else 0\n"
+            "        elif kind == \"bool\": val = (raw in (\"1\", \"true\"))\n"
+            "        else: val = raw\n"
+            "        cur = stack[-1]\n"
+            "        (cur.append(val) if isinstance(cur, list) else cur.__setitem__(k, val))\n"
+            "print(json.dumps(root))'\n"
+            "_jshn_b64() { printf '%s' \"$1\" | base64 | tr -d '\\n'; }\n"
+            "json_init() { JSHN_LOG=\"$PS5BLOCK_STATE_DIR/.jshn-v232-$$.log\"; : > \"$JSHN_LOG\"; }\n"
+            "json_add_string() { printf 'str\\t%s\\t%s\\n' \"$1\" \"$(_jshn_b64 \"$2\")\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_int() { printf 'int\\t%s\\t%s\\n' \"$1\" \"$(_jshn_b64 \"$2\")\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_boolean() { printf 'bool\\t%s\\t%s\\n' \"$1\" \"$(_jshn_b64 \"$2\")\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_object() { printf 'obj\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_object() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_add_array() { printf 'arr\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_array() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_dump() { python3 -c \"$JSHN_PY\" < \"$JSHN_LOG\"; rm -f \"$JSHN_LOG\"; }\n",
+            encoding="utf-8",
+        )
+
+        # Faithful OpenWrt jsonfilter shim supporting -i <file> / stdin, -q, -e '@.a.b' and '@.arr[*]'
+        self.write_mock_bin(
+            "jsonfilter",
+            "#!/usr/bin/env python3\n"
+            "import json, re, sys\n"
+            "args = sys.argv[1:]\n"
+            "in_file = None; expr = None; i = 0\n"
+            "while i < len(args):\n"
+            "    if args[i] == '-i': in_file = args[i+1]; i += 2\n"
+            "    elif args[i] == '-e': expr = args[i+1]; i += 2\n"
+            "    elif args[i] == '-q': i += 1\n"
+            "    else: i += 1\n"
+            "try:\n"
+            "    raw = open(in_file, encoding='utf-8').read() if in_file else sys.stdin.read()\n"
+            "    data = json.loads(raw)\n"
+            "except Exception:\n"
+            "    sys.exit(1)\n"
+            "if not expr or not expr.startswith('@'): sys.exit(1)\n"
+            "tokens = re.findall(r'\\.([A-Za-z0-9_]+)|\\[(\\d+|\\*|\"[^\"]+\")\\]', expr[1:])\n"
+            "cur = [data]\n"
+            "for dot_k, br_k in tokens:\n"
+            "    nxt = []\n"
+            "    for item in cur:\n"
+            "        if dot_k:\n"
+            "            if isinstance(item, dict) and dot_k in item: nxt.append(item[dot_k])\n"
+            "        elif br_k == '*':\n"
+            "            if isinstance(item, list): nxt.extend(item)\n"
+            "        elif br_k.isdigit():\n"
+            "            idx = int(br_k)\n"
+            "            if isinstance(item, list) and idx < len(item): nxt.append(item[idx])\n"
+            "        else:\n"
+            "            k = br_k.strip('\"')\n"
+            "            if isinstance(item, dict) and k in item: nxt.append(item[k])\n"
+            "    cur = nxt\n"
+            "if not cur: sys.exit(1)\n"
+            "for v in cur:\n"
+            "    if isinstance(v, bool): print('true' if v else 'false')\n"
+            "    elif isinstance(v, (dict, list)): print(json.dumps(v))\n"
+            "    elif v is None: pass\n"
+            "    else: print(v)\n",
+        )
+
+        # Mock uci backed by self.uci_file
+        self.write_mock_bin(
+            "uci",
+            "#!/bin/sh\n"
+            'if [ "$1" = "-q" ]; then shift; fi\n'
+            'if [ "$1" = "get" ]; then\n'
+            f'  awk -F"|" -v k="$2" \'$1 == k {{ print $2; found=1; exit }} END {{ exit !found }}\' "{self.uci_file}"\n'
+            "  exit $?\n"
+            'elif [ "$1" = "show" ] && [ "$2" = "dhcp" ]; then\n'
+            f'  awk -F"|" \'$1 ~ /^dhcp\\./ {{ print $1 "=" $2 }}\' "{self.uci_file}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        self.write_mock_bin("logger", "#!/bin/sh\nexit 0\n")
+        self.write_mock_bin("ubus", "#!/bin/sh\nexit 1\n")
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def write_mock_bin(self, name: str, script: str) -> Path:
+        p = self.mock_bin / name
+        p.write_text(script, encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        return p
+
+    def write_uci_kv(self, entries: dict[str, str]) -> None:
+        self.uci_file.write_text(
+            "".join(f"{k}|{v}\n" for k, v in entries.items()),
+            encoding="utf-8",
+        )
+
+    def base_env(self, extra: dict[str, str] | None = None, path_override: str | None = None) -> dict[str, str]:
+        env = os.environ.copy()
+        env["PATH"] = path_override if path_override is not None else f"{self.mock_bin}:{env['PATH']}"
+        env["PS5BLOCK_STATE_DIR"] = str(self.state_dir)
+        env["PS5BLOCK_JSHN"] = str(self.jshn_shim)
+        env["PS5BLOCK_TMP_DIR"] = str(self.tmp_dir)
+        env["PS5BLOCK_OVERLAY_DIR"] = str(self.overlay_dir)
+        env["PS5BLOCK_UPDATE_LOCK"] = str(self.lock_dir)
+        env["PS5BLOCK_UPDATE_CACHE"] = str(self.tmp_dir / "ps5block-update-cache.json")
+        env["PS5BLOCK_JB_DEFAULT_ROOT"] = str(self.jb_default_root)
+        env["PS5BLOCK_SHARE"] = str(REPO_ROOT / "src/usr/share/ps5block")
+        env["PS5BLOCK_SKIP_PROBE"] = "1"
+        env["QUIET"] = "1"
+        if extra:
+            env.update(extra)
+        return env
+
+    def run_ps5block(self, *args: str, extra_env: dict[str, str] | None = None, path_override: str | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", str(PS5BLOCK_SCRIPT), *args],
+            env=self.base_env(extra_env, path_override=path_override),
+            capture_output=True,
+            text=True,
+        )
+
+    def test_diag_report_completeness_and_strict_sanitization(self) -> None:
+        rel_file = self.base / "openwrt_release"
+        rel_file.write_text(
+            "DISTRIB_ID='QWRT'\n"
+            "DISTRIB_RELEASE='25.12.2'\n"
+            "DISTRIB_TARGET='ipq53xx/generic'\n"
+            "DISTRIB_DESCRIPTION='QWRT 25.12.2 R26.10.3'\n",
+            encoding="utf-8",
+        )
+        model_file = self.base / "model"
+        model_file.write_text("JDCloud BE6500\n", encoding="utf-8")
+
+        arp_file = self.base / "arp"
+        arp_file.write_text(
+            "IP address HW type Flags HW address Mask Device\n"
+            "192.168.3.110 0x1 0x2 B4:1F:4D:AA:BB:CC * br-lan\n"
+            "192.168.3.99 0x1 0x2 11:22:33:44:55:66 * br-lan\n",
+            encoding="utf-8",
+        )
+        leases_file = self.base / "leases"
+        leases_file.write_text(
+            "1798490000 b4:1f:4d:aa:bb:cc 192.168.3.110 PS5-LivingRoom *\n"
+            "1798490000 11:22:33:44:55:66 192.168.3.99 my-secret-laptop *\n",
+            encoding="utf-8",
+        )
+        oc_conf = self.base / "openclash"
+        oc_conf.write_text("# mock\n", encoding="utf-8")
+
+        self.write_mock_bin("fw4", "#!/bin/sh\nexit 0\n")
+        self.write_mock_bin("uhttpd", "#!/bin/sh\nexit 0\n")
+        self.write_mock_bin(
+            "opkg",
+            "#!/bin/sh\n"
+            'if [ "$1" = "status" ] && [ "$2" = "luci-app-ps5block" ]; then\n'
+            '  printf "Package: luci-app-ps5block\\nStatus: install user installed\\n"\n'
+            "  exit 0\n"
+            'elif [ "$1" = "list-installed" ]; then\n'
+            '  printf "libustream-openssl20201210 - 2024-07-28\\n"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "dnsmasq",
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo "Dnsmasq version 2.93  Copyright"; exit 0; fi\n'
+            "exit 0\n",
+        )
+        self.write_mock_bin(
+            "pidof",
+            "#!/bin/sh\n"
+            'if [ "$1" = "clash_meta" ]; then echo 4242; exit 0; fi\n'
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "nft",
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  "--version") echo "nftables v1.0.8 (Old Doc Yak #2)" ;;\n'
+            '  "list tables") printf "table inet fw4\\ntable inet ps5block\\n" ;;\n'
+            '  "list chain inet fw4 dstnat")\n'
+            '    printf "chain dstnat {\\n  meta nfproto ipv4 udp dport 53 counter packets 20 bytes 1600 redirect to :53 comment \\"OpenClash DNS Hijack\\"\\n  ip6 nexthdr udp udp dport 53 counter packets 10 bytes 800 redirect to :53 comment \\"OpenClash DNS Hijack\\"\\n}\\n" ;;\n'
+            '  "list table inet ps5block")\n'
+            '    printf "table inet ps5block {\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 counter packets 12 bytes 960 redirect to :5553 comment \\"force_dns\\"\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 7 bytes 560 redirect to :53 comment \\"force_dns_v6_lan\\"\\n  }\\n  chain block {\\n    iifname @lan_if ip daddr @upd4 counter packets 3 bytes 180 drop comment \\"l3_v4\\"\\n    iifname @lan_if ip6 daddr @upd6 counter packets 4 bytes 320 drop comment \\"l3_v6_lan\\"\\n  }\\n  chain forward_guard {\\n    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 0 bytes 0 drop comment \\"force_dns_v6_lan_leak\\"\\n  }\\n}\\n" ;;\n'
+            '  "list set inet ps5block upd6") printf "set upd6 {\\n  elements = { 2600:1408::1, 2600:1408::2 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block upd4") printf "set upd4 {\\n  elements = { 203.0.113.9, 198.51.100.7 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block doh4"|"list set inet ps5block doh6") printf "set d {\\n  elements = { 1.1.1.1 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block console_ips") printf "set c {\\n  elements = { 192.168.3.110 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block lan_if") printf "set l {\\n  elements = { br-lan }\\n}\\n" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n",
+        )
+        self.write_mock_bin(
+            "nslookup",
+            "#!/bin/sh\n"
+            'if [ "$1" = "--help" ]; then printf "BusyBox v1.33.2\\nUsage: nslookup HOST [SERVER]\\n"; exit 0; fi\n'
+            'printf "Server:\\t127.0.0.1\\nAddress:\\t127.0.0.1:53\\n\\n** server can\\047t find dus01.ps5.update.playstation.net: NXDOMAIN\\n"\n'
+            "exit 1\n",
+        )
+        self.write_mock_bin(
+            "ss",
+            "#!/bin/sh\n"
+            'printf "udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=5))\\n"\n'
+            'printf "udp UNCONN 0 0 192.168.3.1:5553 0.0.0.0:* users:((\\"dnsmasq\\",pid=200,fd=5))\\n"\n'
+            'printf "tcp LISTEN 0 32 [240e:390:abcd:1234::1]:53 [::]:* users:((\\"dnsmasq\\",pid=100,fd=6))\\n"\n'
+            'printf "tcp LISTEN 0 32 203.0.113.45:53 0.0.0.0:* users:((\\"dnsmasq\\",pid=100,fd=7))\\n"\n',
+        )
+        self.write_mock_bin(
+            "logread",
+            "#!/bin/sh\n"
+            'printf "Mon Dec 28 14:25:03 2026 user.notice ps5block: wan=203.0.113.45/24 cgnat=100.64.12.34 dns=1.1.1.1\\n"\n'
+            'printf "Mon Dec 28 14:25:04 2026 user.notice ps5block: v6=240e:390:abcd:1234::1/60 full=2001:0db8:aa:bb:cc:dd:ee:ff\\n"\n'
+            'printf "Mon Dec 28 14:25:05 2026 user.notice ps5block: console=B4:1F:4D:AA:BB:CC lan=192.168.3.110 local6=fe80::1 ula=fd12:3456::1 fw=14.00.00.39\\n"\n',
+        )
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.blocklist": "updates",
+            "ps5block.main.jb_host_enabled": "1",
+            "dhcp.@dnsmasq[0].port": "53",
+            "dhcp.lan.ra": "server",
+            "dhcp.lan.dhcpv6": "server",
+            "dhcp.cfg01411c": "dnsmasq",
+            "dhcp.cfg01411c.address": "/update.playstation.net/",
+            "firewall.@defaults[0].flow_offloading": "0",
+            "openclash.config.en_mode": "redir-host",
+            "openclash.config.proxy_mode": "rule",
+            "openclash.config.enable_redirect_dns": "1",
+            "openclash.config.ipv6_enable": "1",
+            "openclash.config.dns_port": "7874",
+        })
+
+        extra = {
+            "PS5BLOCK_OPENWRT_RELEASE": str(rel_file),
+            "PS5BLOCK_SYSINFO_MODEL": str(model_file),
+            "PS5BLOCK_ARP": str(arp_file),
+            "PS5BLOCK_LEASES": str(leases_file),
+            "PS5BLOCK_CONNTRACK": str(self.base / "no-conntrack"),
+            "PS5BLOCK_OC_CONF": str(oc_conf),
+        }
+
+        proc_json = self.run_ps5block("diag-report-json", extra_env=extra)
+        self.assertEqual(proc_json.returncode, 0, proc_json.stderr)
+        payload = json.loads(proc_json.stdout)
+        self.assertEqual(payload["result"], 0)
+        self.assertEqual(payload["tier"], "standard")
+        self.assertEqual(payload["pkg_manager"], "opkg")
+        report = payload["report"]
+        line_count = len(report.splitlines())
+        self.assertGreaterEqual(line_count, 25)
+        self.assertLessEqual(line_count, 65)
+
+        # Required sections & key telemetry present
+        for must_have in (
+            "## 1. System & Storage",
+            "## 2. Core Dependencies & Tool Variants",
+            "## 3. DNS / Network / Coexisting Plugins (No Secrets)",
+            "## 4. ps5block Runtime, IPv6 Check & Recent Logs",
+            "QWRT 25.12.2 R26.10.3",
+            "JDCloud BE6500",
+            "libustream-openssl",
+            "nslookup=busybox(-p)",
+            "OpenClash: running(",
+            "PassWall=",
+            "AdGuardHome=",
+            "SmartDNS=",
+            "MosDNS=",
+            "b4:1f:4d:xx:xx:xx",
+            "192.168.3.110",
+            "192.168.3.1:5553",
+            "fe80::1",
+            "fd12:3456::1",
+            "14:25:03",
+            "14.00.00.39",
+            "<PUBLIC_V4>",
+            "<PUBLIC_V6>",
+        ):
+            self.assertIn(must_have, report, f"Missing expected content in diag-report: {must_have!r}")
+
+        # Strict privacy: ZERO public IPs, full MACs, or non-PS5 DHCP clients leaked
+        for forbidden in (
+            "203.0.113.45",
+            "100.64.12.34",
+            "1.1.1.1",
+            "240e:390",
+            "2001:0db8",
+            "2600:1408",
+            "AA:BB:CC",
+            "aa:bb:cc",
+            "44:55:66",
+            "my-secret-laptop",
+            "192.168.3.99",
+        ):
+            self.assertNotIn(forbidden, report, f"Sensitive token leaked in diag-report: {forbidden!r}")
+
+        # BusyBox sh + BusyBox awk parity check (matches QWRT / OpenWrt runtime)
+        busybox_bin = shutil.which("busybox")
+        if busybox_bin:
+            bb_dir = self.base / "bb-diag-bin"
+            bb_dir.mkdir(exist_ok=True)
+            bb_awk = bb_dir / "awk"
+            bb_awk.write_text(f"#!/bin/sh\nexec {busybox_bin} awk \"$@\"\n", encoding="utf-8")
+            bb_awk.chmod(bb_awk.stat().st_mode | stat.S_IXUSR)
+            env_bb = self.base_env(
+                extra=extra,
+                path_override=f"{self.mock_bin}:{bb_dir}:{os.environ.get('PATH', '')}",
+            )
+            bb_proc = subprocess.run(
+                [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "diag-report-json"],
+                env=env_bb,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bb_proc.returncode, 0, bb_proc.stderr)
+            bb_report = json.loads(bb_proc.stdout)["report"]
+            self.assertIn("<PUBLIC_V4>", bb_report)
+            self.assertIn("<PUBLIC_V6>", bb_report)
+            self.assertIn("b4:1f:4d:xx:xx:xx", bb_report)
+            for forbidden in ("203.0.113.45", "100.64.12.34", "240e:390", "2001:0db8", "AA:BB:CC", "44:55:66", "my-secret-laptop"):
+                self.assertNotIn(forbidden, bb_report, f"BusyBox awk leaked sensitive token: {forbidden!r}")
+
+    def test_release_manifest_generation_and_schema(self) -> None:
+        out_dir = self.base / "dist-manifest-test"
+        subprocess.run(
+            ["python3", str(REPO_ROOT / "tools/build_release.py"), "--skip-apk", "--out-dir", str(out_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        mf_path = out_dir / "release-manifest.json"
+        self.assertTrue(mf_path.is_file())
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        self.assertEqual(mf["schema"], 1)
+        self.assertTrue(mf["version"])
+        self.assertTrue(mf["notes_zh"])
+        self.assertTrue(mf["notes_en"])
+        for key, pattern in (("standard_ipk", "luci-app-ps5block_"), ("core_ipk", "luci-app-ps5block-core_")):
+            entry = mf["packages"][key]
+            self.assertTrue(entry["filename"].startswith(pattern))
+            pkg_file = out_dir / entry["filename"]
+            self.assertTrue(pkg_file.is_file())
+            self.assertEqual(entry["size"], pkg_file.stat().st_size)
+            import hashlib
+            self.assertEqual(entry["sha256"], hashlib.sha256(pkg_file.read_bytes()).hexdigest())
+            self.assertTrue(entry["github_url"].startswith("https://github.com/sumuen/qwrt-ps5-jailbreak/releases/download/"))
+
+    def test_update_check_and_detached_upgrade_security_and_fallbacks(self) -> None:
+        import hashlib
+        import time
+
+        pkg_std_ipk = b"FAKE-STD-IPK-PAYLOAD-2.4.0" * 64
+        pkg_core_ipk = b"FAKE-CORE-IPK-PAYLOAD-2.4.0" * 8
+        pkg_std_apk = b"FAKE-STD-APK-PAYLOAD-2.4.0" * 64
+        pkg_core_apk = b"FAKE-CORE-APK-PAYLOAD-2.4.0" * 8
+
+        state_srv = {
+            "manifest_hits": 0,
+            "pkg_hits": 0,
+            "mirror_hits": 0,
+            "tamper_sha": False,
+            "evil_url": False,
+        }
+
+        class MockReleaseHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                base_url = f"http://127.0.0.1:{self.server.server_port}"
+                dl_prefix = "https://evil.invalid/download/" if state_srv["evil_url"] else f"{base_url}/releases/download/v2.4.0/"
+                if self.path == "/release-manifest.json":
+                    state_srv["manifest_hits"] += 1
+                    bad_sha = "0" * 64
+                    mf = {
+                        "schema": 1,
+                        "version": "2.4.0",
+                        "release": 1,
+                        "full_version": "2.4.0-r1",
+                        "tag": "v2.4.0",
+                        "published_at": "2026-12-28T06:30:00Z",
+                        "release_url": "https://github.com/sumuen/qwrt-ps5-jailbreak/releases/tag/v2.4.0",
+                        "notes_zh": "测试新版说明",
+                        "notes_en": "Test release notes",
+                        "packages": {
+                            "standard_ipk": {
+                                "filename": "luci-app-ps5block_2.4.0-r1_all.ipk",
+                                "size": len(pkg_std_ipk),
+                                "sha256": bad_sha if state_srv["tamper_sha"] else hashlib.sha256(pkg_std_ipk).hexdigest(),
+                                "github_url": f"{dl_prefix}luci-app-ps5block_2.4.0-r1_all.ipk",
+                            },
+                            "core_ipk": {
+                                "filename": "luci-app-ps5block-core_2.4.0-r1_all.ipk",
+                                "size": len(pkg_core_ipk),
+                                "sha256": hashlib.sha256(pkg_core_ipk).hexdigest(),
+                                "github_url": f"{dl_prefix}luci-app-ps5block-core_2.4.0-r1_all.ipk",
+                            },
+                            "standard_apk": {
+                                "filename": "luci-app-ps5block-2.4.0-r1.apk",
+                                "size": len(pkg_std_apk),
+                                "sha256": hashlib.sha256(pkg_std_apk).hexdigest(),
+                                "github_url": f"{dl_prefix}luci-app-ps5block-2.4.0-r1.apk",
+                            },
+                            "core_apk": {
+                                "filename": "luci-app-ps5block-core-2.4.0-r1.apk",
+                                "size": len(pkg_core_apk),
+                                "sha256": hashlib.sha256(pkg_core_apk).hexdigest(),
+                                "github_url": f"{dl_prefix}luci-app-ps5block-core-2.4.0-r1.apk",
+                            },
+                        },
+                    }
+                    body = json.dumps(mf).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if self.path.startswith("/broken-mirror/"):
+                    state_srv["mirror_hits"] += 1
+                    self.send_response(502)
+                    self.end_headers()
+                    return
+
+                files = {
+                    "/releases/download/v2.4.0/luci-app-ps5block_2.4.0-r1_all.ipk": pkg_std_ipk,
+                    "/releases/download/v2.4.0/luci-app-ps5block-core_2.4.0-r1_all.ipk": pkg_core_ipk,
+                    "/releases/download/v2.4.0/luci-app-ps5block-2.4.0-r1.apk": pkg_std_apk,
+                    "/releases/download/v2.4.0/luci-app-ps5block-core-2.4.0-r1.apk": pkg_core_apk,
+                }
+                if self.path in files:
+                    state_srv["pkg_hits"] += 1
+                    data = files[self.path]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), MockReleaseHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        base_url = f"http://127.0.0.1:{srv.server_port}"
+        opkg_log = self.base / "opkg-install.log"
+        opkg_delay_file = self.base / "opkg-delay"
+        opkg_delay_file.write_text("0", encoding="utf-8")
+        tier_mode_file = self.base / "tier.mode"
+        tier_mode_file.write_text("core", encoding="utf-8")
+        df_free_kb_file = self.base / "df-free-kb"
+        df_free_kb_file.write_text("65536", encoding="utf-8")
+
+        try:
+            # Mock df for deterministic dual free-space testing
+            self.write_mock_bin(
+                "df",
+                "#!/bin/sh\n"
+                f'kb="$(cat "{df_free_kb_file}")"\n'
+                'printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\n"\n'
+                'printf "/dev/root 131072 65536 %s 50%% %s\\n" "$kb" "${2:-/}"\n',
+            )
+            self.write_mock_bin(
+                "opkg",
+                "#!/bin/sh\n"
+                f'tier="$(cat "{tier_mode_file}")"\n'
+                'if [ "$1" = "status" ]; then\n'
+                '  if [ "$tier" = "core" ] && [ "$2" = "luci-app-ps5block-core" ]; then echo "Status: install user installed"; exit 0; fi\n'
+                '  if [ "$tier" = "standard" ] && [ "$2" = "luci-app-ps5block" ]; then echo "Status: install user installed"; exit 0; fi\n'
+                "  exit 1\n"
+                'elif [ "$1" = "install" ]; then\n'
+                f'  d="$(cat "{opkg_delay_file}")"\n'
+                '  [ "$d" != "0" ] && sleep "$d"\n'
+                f'  printf "%s\\n" "$*" >> "{opkg_log}"\n'
+                '  echo "Upgrading package OK"\n'
+                "  exit 0\n"
+                "fi\n"
+                "exit 1\n",
+            )
+
+            common_env = {
+                "PS5BLOCK_MANIFEST_URLS": f"{base_url}/release-manifest.json",
+                "PS5BLOCK_ALLOWED_DL_PREFIX": f"{base_url}/releases/download/",
+                "PS5BLOCK_TEST_ALLOW_HTTP_ORIGIN": "1",
+            }
+
+            # 1. Core tier isolation: -core MUST pick core_ipk, NEVER standard_ipk, and populate 24h /tmp cache
+            chk1 = self.run_ps5block("update-check", extra_env=common_env)
+            self.assertEqual(chk1.returncode, 0, chk1.stderr)
+            d1 = json.loads(chk1.stdout)
+            self.assertEqual(d1["result"], 0)
+            self.assertTrue(d1["update_available"])
+            self.assertEqual(d1["tier"], "core")
+            self.assertEqual(d1["pkg_manager"], "opkg")
+            self.assertEqual(d1["asset_name"], "luci-app-ps5block-core_2.4.0-r1_all.ipk")
+            self.assertFalse(d1["cached"])
+            self.assertTrue(d1["space_ok"])
+            self.assertEqual(state_srv["manifest_hits"], 1)
+
+            # 2. Second non-forced check hits 24h cache without network call; force check bypasses cache
+            chk2 = self.run_ps5block("update-check", extra_env=common_env)
+            d2 = json.loads(chk2.stdout)
+            self.assertTrue(d2["cached"])
+            self.assertEqual(state_srv["manifest_hits"], 1)
+
+            chk3 = self.run_ps5block("update-check", "force", extra_env=common_env)
+            d3 = json.loads(chk3.stdout)
+            self.assertFalse(d3["cached"])
+            self.assertEqual(state_srv["manifest_hits"], 2)
+
+            # 3. Untrusted download URL origin in manifest must be rejected
+            state_srv["evil_url"] = True
+            chk_evil = self.run_ps5block("update-check", "force", extra_env=common_env)
+            d_evil = json.loads(chk_evil.stdout)
+            self.assertEqual(d_evil["result"], 1)
+            self.assertIn("origin", d_evil["error"])
+            state_srv["evil_url"] = False
+
+            # 4. Switch to standard tier + test SHA-256 mismatch strictly aborts without calling opkg
+            tier_mode_file.write_text("standard", encoding="utf-8")
+            state_srv["tamper_sha"] = True
+            st_bad = self.run_ps5block("update-start", "http://evil.invalid/ignored.ipk", extra_env=common_env)
+            self.assertEqual(st_bad.returncode, 0, st_bad.stderr)
+            self.assertEqual(json.loads(st_bad.stdout)["status"], "started")
+
+            final_bad = {}
+            for _ in range(40):
+                time.sleep(0.1)
+                final_bad = json.loads(self.run_ps5block("update-status", extra_env=common_env).stdout)
+                if final_bad["state"] in ("done", "failed"):
+                    break
+            self.assertEqual(final_bad["state"], "failed")
+            self.assertIn("SHA-256 mismatch", final_bad["error"])
+            self.assertFalse(opkg_log.exists(), "opkg must NEVER execute when SHA-256 verification fails")
+            self.assertFalse(self.lock_dir.exists())
+            state_srv["tamper_sha"] = False
+
+            # 5. Low disk space aborts cleanly before downloading
+            df_free_kb_file.write_text("512", encoding="utf-8")
+            chk_low = self.run_ps5block("update-check", "force", extra_env=common_env)
+            self.assertFalse(json.loads(chk_low.stdout)["space_ok"])
+            hits_before_low = state_srv["pkg_hits"]
+            self.run_ps5block("update-start", extra_env=common_env)
+            final_low = {}
+            for _ in range(40):
+                time.sleep(0.1)
+                final_low = json.loads(self.run_ps5block("update-status", extra_env=common_env).stdout)
+                if final_low["state"] in ("done", "failed"):
+                    break
+            self.assertEqual(final_low["state"], "failed")
+            self.assertIn("Need", final_low["error"])
+            self.assertEqual(state_srv["pkg_hits"], hits_before_low, "Low-space pre-check must abort before downloading")
+            df_free_kb_file.write_text("65536", encoding="utf-8")
+
+            # 6. Happy path: mirror prefix fallback -> direct download -> SHA-256 OK -> concurrent lock busy -> opkg done
+            self.write_uci_kv({"ps5block.main.update_mirror_prefix": f"{base_url}/broken-mirror/"})
+            opkg_delay_file.write_text("0.6", encoding="utf-8")
+            st_go = self.run_ps5block("update-start", extra_env=common_env)
+            self.assertEqual(json.loads(st_go.stdout)["status"], "started")
+
+            # Concurrent second update-start must be rejected with busy
+            time.sleep(0.15)
+            st_busy = self.run_ps5block("update-start", extra_env=common_env)
+            self.assertEqual(st_busy.returncode, 1)
+            self.assertEqual(json.loads(st_busy.stdout)["status"], "busy")
+
+            final_ok = {}
+            for _ in range(50):
+                time.sleep(0.1)
+                final_ok = json.loads(self.run_ps5block("update-status", extra_env=common_env).stdout)
+                if final_ok["state"] in ("done", "failed"):
+                    break
+            self.assertEqual(final_ok["state"], "done", final_ok)
+            self.assertEqual(final_ok["progress"], 100)
+            self.assertEqual(final_ok["target_version"], "2.4.0")
+            self.assertGreaterEqual(state_srv["mirror_hits"], 1)
+            self.assertIn("luci-app-ps5block_2.4.0-r1_all.ipk", opkg_log.read_text(encoding="utf-8"))
+            self.assertFalse((self.tmp_dir / "luci-app-ps5block_2.4.0-r1_all.ipk").exists())
+            self.assertFalse(self.lock_dir.exists())
+
+            # 7. apk v3 detection + downloader fallback chain (no curl -> uclient-fetch -> wget)
+            self.write_mock_bin(
+                "apk",
+                "#!/bin/sh\n"
+                'if [ "$1" = "--version" ]; then echo "apk-tools 3.0.0_rc5, compiled for aarch64"; exit 0; fi\n'
+                'if [ "$1" = "info" ] && [ "$2" = "-e" ] && [ "$3" = "luci-app-ps5block" ]; then exit 0; fi\n'
+                "exit 1\n",
+            )
+            chk_apk = self.run_ps5block("update-check", "force", extra_env=common_env)
+            d_apk = json.loads(chk_apk.stdout)
+            self.assertEqual(d_apk["pkg_manager"], "apk")
+            self.assertEqual(d_apk["asset_name"], "luci-app-ps5block-2.4.0-r1.apk")
+
+            # Test uclient-fetch fallback when curl is absent (isolated PATH without system curl)
+            fb_dir = self.base / "fb-bin"
+            fb_dir.mkdir()
+            for tool in ("awk", "sed", "grep", "tr", "head", "tail", "cat", "rm", "mv", "mkdir", "date", "df", "sha256sum", "base64", "python3", "readlink", "setsid"):
+                found = shutil.which(tool)
+                if found:
+                    (fb_dir / tool).symlink_to(found)
+            for m in self.mock_bin.iterdir():
+                dst = fb_dir / m.name
+                if dst.exists() or dst.is_symlink():
+                    dst.unlink()
+                dst.symlink_to(m)
+            uc_log = self.base / "uclient-fetch.log"
+            uc_bin = fb_dir / "uclient-fetch"
+            uc_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, urllib.request\n"
+                f"open('{uc_log}', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "out = sys.argv[sys.argv.index('-O') + 1]\n"
+                "url = sys.argv[-1]\n"
+                "urllib.request.urlretrieve(url, out)\n",
+                encoding="utf-8",
+            )
+            uc_bin.chmod(uc_bin.stat().st_mode | stat.S_IXUSR)
+            chk_uc = self.run_ps5block("update-check", "force", extra_env=common_env, path_override=str(fb_dir))
+            self.assertEqual(chk_uc.returncode, 0, chk_uc.stderr)
+            self.assertEqual(json.loads(chk_uc.stdout)["result"], 0)
+            self.assertTrue(uc_log.exists(), "uclient-fetch fallback should have been invoked when curl is absent")
+
+            # Remove uclient-fetch, provide wget -> downloads via wget
+            uc_bin.unlink()
+            wg_log = self.base / "wget.log"
+            wg_bin = fb_dir / "wget"
+            wg_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, urllib.request\n"
+                f"open('{wg_log}', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "out = sys.argv[sys.argv.index('-O') + 1]\n"
+                "url = sys.argv[-1]\n"
+                "urllib.request.urlretrieve(url, out)\n",
+                encoding="utf-8",
+            )
+            wg_bin.chmod(wg_bin.stat().st_mode | stat.S_IXUSR)
+            chk_wg = self.run_ps5block("update-check", "force", extra_env=common_env, path_override=str(fb_dir))
+            self.assertEqual(chk_wg.returncode, 0, chk_wg.stderr)
+            self.assertEqual(json.loads(chk_wg.stdout)["result"], 0)
+            self.assertTrue(wg_log.exists(), "wget fallback should have been invoked when curl and uclient-fetch are absent")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

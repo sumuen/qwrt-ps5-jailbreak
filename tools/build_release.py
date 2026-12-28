@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -33,6 +35,17 @@ JB_DIR = REPO_ROOT / "jb-host"
 JB_WWW_DIR = JB_DIR / "www"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 DIST_DIR = REPO_ROOT / "dist"
+
+RELEASE_SUMMARIES: dict[str, tuple[str, str]] = {
+    "2.3.2": (
+        "新增系统诊断一键脱敏报告导出（公网 IP/MAC 自动脱敏、非 HTTPS 兼容复制）与 LuCI 自动检查/一键后台验签更新（区分标准包与 -core 精简包、防 rpcd 重启断流）。",
+        "Added one-click sanitized diagnostic report export (public IP/MAC scrubbing, HTTP-safe copy) and LuCI update check with detached SHA-256 verified background upgrade (standard vs -core aware).",
+    ),
+    "2.3.1": (
+        "新增主机在线与 :8084/:9021/:2121 实时探测、LAN IPv6 防偷跑自检与 OpenClash DNS 端口防冲突加固。",
+        "Added live PS5 :8084/:9021/:2121 status probing, local IPv6 anti-leak self-check, and OpenClash DNS hijack port collision hardening.",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -309,6 +322,8 @@ def main() -> None:
     parser.add_argument("--apk-bin", default=os.environ.get("APK", ""), help="Path to native apk-tools v3 binary")
     parser.add_argument("--skip-apk", action="store_true", help="Skip building OpenWrt 25.12 .apk packages")
     parser.add_argument("--out-dir", default=str(DIST_DIR), help="Output directory for built artifacts")
+    parser.add_argument("--notes-zh", default="", help="Optional Chinese summary for release-manifest.json")
+    parser.add_argument("--notes-en", default="", help="Optional English summary for release-manifest.json")
     args = parser.parse_args()
 
     pkg_name = parse_makefile_var("PKG_NAME")
@@ -318,7 +333,9 @@ def main() -> None:
     pkg_maint = parse_makefile_var("PKG_MAINTAINER")
     pkg_lic = parse_makefile_var("PKG_LICENSE")
     full_ver = f"{pkg_ver}-r{pkg_rel}"
+    tag = f"v{pkg_ver}"
     epoch = resolve_epoch()
+    published_at = datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     subprocess.run(["python3", str(REPO_ROOT / "tools/build_lmo.py")], check=True)
     subprocess.run(["sha256sum", "-c", "SHA256SUMS.txt"], cwd=JB_DIR, check=True, stdout=subprocess.DEVNULL)
@@ -331,26 +348,59 @@ def main() -> None:
     apk_bin = None if args.skip_apk else resolve_apk_binary(args.apk_bin or "")
     tiers = build_package_tiers(pkg_name, full_ver)
 
-    artifacts: list[Path] = []
+    artifacts: list[tuple[str, str, str, Path]] = []
     for tier in tiers:
+        tier_key = "standard" if tier.bundle_jb_host else "core"
         ipk_path = out_dir / f"{tier.pkg_name}_{full_ver}_all.ipk"
         build_ipk(ipk_path, tier, full_ver, pkg_url, pkg_maint, pkg_lic, epoch)
-        artifacts.append(ipk_path)
+        artifacts.append((f"{tier_key}_ipk", tier_key, "opkg", ipk_path))
 
         if not args.skip_apk:
             apk_path = out_dir / f"{tier.pkg_name}-{full_ver}.apk"
             if build_apk(apk_path, tier, full_ver, pkg_url, pkg_maint, pkg_lic, epoch, apk_bin):
-                artifacts.append(apk_path)
+                artifacts.append((f"{tier_key}_apk", tier_key, "apk", apk_path))
 
     sums = []
-    for p in artifacts:
+    manifest_pkgs: dict[str, dict[str, object]] = {}
+    base_url = pkg_url.rstrip("/")
+    for asset_key, tier_key, pkg_mgr, p in artifacts:
         digest = sha256_file(p)
+        sz = p.stat().st_size
         sums.append(f"{digest}  {p.name}\n")
-        print(f"Built {p.name} ({p.stat().st_size:,} B) sha256={digest}")
+        manifest_pkgs[asset_key] = {
+            "pkg_name": pkg_name if tier_key == "standard" else f"{pkg_name}-core",
+            "tier": tier_key,
+            "pkg_manager": pkg_mgr,
+            "filename": p.name,
+            "size": sz,
+            "sha256": digest,
+            "github_url": f"{base_url}/releases/download/{tag}/{p.name}",
+        }
+        print(f"Built {p.name} ({sz:,} B) sha256={digest}")
 
     sums_path = out_dir / "SHA256SUMS.txt"
     sums_path.write_text("".join(sums), encoding="utf-8")
     print(f"Wrote {sums_path.name}")
+
+    default_zh, default_en = RELEASE_SUMMARIES.get(
+        pkg_ver,
+        (f"QWRT PS5 越狱 {tag} 正式版更新。", f"QWRT PS5 Jailbreak {tag} release."),
+    )
+    manifest = {
+        "schema": 1,
+        "version": pkg_ver,
+        "release": int(pkg_rel) if pkg_rel.isdigit() else 1,
+        "full_version": full_ver,
+        "tag": tag,
+        "published_at": published_at,
+        "release_url": f"{base_url}/releases/tag/{tag}",
+        "notes_zh": args.notes_zh.strip() or default_zh,
+        "notes_en": args.notes_en.strip() or default_en,
+        "packages": manifest_pkgs,
+    }
+    manifest_path = out_dir / "release-manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {manifest_path.name}")
 
 
 if __name__ == "__main__":

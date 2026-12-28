@@ -24,6 +24,7 @@ jobs:
           (cd jb-host && sha256sum -c SHA256SUMS.txt >/dev/null)
           python3 tools/build_release.py
           (cd dist && sha256sum -c SHA256SUMS.txt)
+          python3 -m json.tool dist/release-manifest.json >/dev/null
           ls -lh dist/
 
       - name: Upload Release Artifacts

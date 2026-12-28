@@ -10,12 +10,31 @@ ok() { json_init; json_add_int result "${1:-0}"; [ -n "$2" ] && json_add_string 
 
 case "$1" in
 list)
-	echo '{ "status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" }, "pldmgr_ensure_ftp": { "target": "str", "mode": "str" }, "extra_send": { "target": "str", "extra": "str" } }'
+	echo '{ "status": {}, "diag_report": {}, "update_check": { "force": true }, "update_start": {}, "update_status": {}, "apply": {}, "refresh": {}, "flush_offload": {}, "toggle": { "enabled": true }, "repeater_block": { "enabled": true }, "jb_toggle": { "enabled": true }, "jb_regen_cert": {}, "console": { "mac": "str", "ip": "str", "action": "str", "name": "str" }, "payloads": {}, "payload_prepare": {}, "payload": { "target": "str", "name": "str" }, "payload_check": { "target": "str" }, "jb_payloads": {}, "jb_payload_save": { "name": "str" }, "jb_payload_delete": { "name": "str" }, "jb_payload_send": { "target": "str", "name": "str" }, "pldmgr_ensure_zh": { "target": "str", "mode": "str" }, "pldmgr_ensure_ftp": { "target": "str", "mode": "str" }, "extra_send": { "target": "str", "extra": "str" } }'
 	;;
 call)
 	case "$2" in
 	status)
 		/usr/sbin/ps5block status-json
+		;;
+	diag_report)
+		/usr/sbin/ps5block diag-report-json
+		;;
+	update_check)
+		read -r input
+		force=0
+		if [ -n "$input" ]; then
+			json_load "$input"
+			json_get_var force force
+		fi
+		case "$force" in 1|true) /usr/sbin/ps5block update-check force ;; *) /usr/sbin/ps5block update-check ;; esac
+		;;
+	update_start)
+		# Intentionally accepts zero parameters from frontend: download URL & SHA-256 come strictly from whitelisted manifests.
+		/usr/sbin/ps5block update-start
+		;;
+	update_status)
+		/usr/sbin/ps5block update-status
 		;;
 	apply)
 		/usr/sbin/ps5block apply >/dev/null 2>&1
