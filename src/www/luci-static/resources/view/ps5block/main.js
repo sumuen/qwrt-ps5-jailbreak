@@ -98,7 +98,12 @@ var PAGE_CSS = [
 	'.ps5jb-subline { opacity: .82; font-size: 90%; margin-top: 3px; word-break: break-word; overflow-wrap: anywhere; }',
 	'.ps5jb-badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }',
 	'.ps5jb-comp-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .92em; }',
-	'@media (max-width: 720px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } .ps5jb-diag-table { table-layout: auto; } .ps5jb-diag-table .ps5jb-col-key { width: auto; } .ps5jb-diag-table .ps5jb-col-state { width: auto; } .ps5jb-diag-table .ps5jb-col-detail { width: auto; } }'
+	'.ps5jb-pref-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; padding: 10px 0; border-top: 1px solid rgba(128,128,128,.18); }',
+	'.ps5jb-pref-row:first-of-type { border-top: none; padding-top: 4px; }',
+	'.ps5jb-pref-label { flex: 0 0 220px; font-weight: 600; padding-top: 4px; }',
+	'.ps5jb-pref-ctrl { flex: 1 1 280px; min-width: 0; }',
+	'.ps5jb-pref-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; }',
+	'@media (max-width: 720px) { .ps5jb-grid { grid-template-columns: 1fr; } .ps5jb-card { padding: 12px; } .ps5jb-pref-label { flex: 1 1 100%; padding-top: 0; } .ps5jb-diag-table { table-layout: auto; } .ps5jb-diag-table .ps5jb-col-key { width: auto; } .ps5jb-diag-table .ps5jb-col-state { width: auto; } .ps5jb-diag-table .ps5jb-col-detail { width: auto; } }'
 ].join('\n');
 
 /* HTTP LAN-safe clipboard copy: uses navigator.clipboard on HTTPS and falls back to execCommand('copy') over plain HTTP. */
@@ -230,10 +235,123 @@ function fmtBytes(b) {
 	return b + ' B';
 }
 
+var VALID_TABS = [ 'overview', 'payload', 'settings', 'status', 'update' ];
+
+var UPDATE_MIRROR_PRESETS = [
+	{ value: '', labelKey: 'direct' },
+	{ value: 'https://ghfast.top/', label: 'ghfast.top' },
+	{ value: 'https://gh-proxy.com/', label: 'gh-proxy.com' },
+	{ value: '__custom__', labelKey: 'custom' }
+];
+
+function normalizeMirrorPrefix(raw) {
+	var cleaned = String(raw || '').trim();
+	while (cleaned.length > 0 && cleaned.charAt(cleaned.length - 1) === '/')
+		cleaned = cleaned.slice(0, -1);
+	return cleaned;
+}
+
+function isValidMirrorPrefix(raw) {
+	var cleaned = normalizeMirrorPrefix(raw);
+	if (!cleaned) return true;
+	if (cleaned.indexOf('..') !== -1) return false;
+	return /^https:\/\/[A-Za-z0-9._-]+(:[0-9]+)?(\/[A-Za-z0-9._\/-]*)?$/.test(cleaned);
+}
+
+function mirrorPresetState(savedPrefix) {
+	var cleaned = normalizeMirrorPrefix(savedPrefix);
+	if (!cleaned) return { mode: '', custom: '' };
+	for (var i = 0; i < UPDATE_MIRROR_PRESETS.length; i++) {
+		var p = UPDATE_MIRROR_PRESETS[i];
+		if (p.value && p.value !== '__custom__' && normalizeMirrorPrefix(p.value) === cleaned)
+			return { mode: p.value, custom: '' };
+	}
+	return { mode: '__custom__', custom: savedPrefix };
+}
+
 function consoleLabel(c) {
 	if (c.name) return c.name;
 	if (c.hostname && c.hostname !== '*') return c.hostname;
 	return _('PlayStation');
+}
+
+/* Collapse dual-NIC entries (e.g. PS5 wired + Wi-Fi bound to the same IP) into one physical console. */
+function groupPhysicalConsoles(consoles) {
+	var list = consoles || [];
+	var byKey = {};
+	var order = [];
+
+	list.forEach(function(c, idx) {
+		var ip = (c && c.ip && c.ip !== '-') ? String(c.ip).trim() : '';
+		var mac = (c && c.mac && c.mac !== '-') ? String(c.mac).trim().toLowerCase() : '';
+		var key = ip ? ('ip:' + ip) : (mac ? ('mac:' + mac) : ('idx:' + idx));
+		if (!byKey[key]) {
+			byKey[key] = { key: key, ip: ip, members: [] };
+			order.push(key);
+		}
+		byKey[key].members.push(c);
+	});
+
+	var stateRank = { jailbroken: 3, not_jailbroken: 2, offline: 1, unknown: 0 };
+
+	return order.map(function(key) {
+		var bucket = byKey[key];
+		var members = bucket.members;
+		var primary = members[0];
+		for (var i = 0; i < members.length; i++) {
+			var cand = members[i];
+			var candName = String(cand.name || '');
+			var priName = String(primary.name || '');
+			var candIsNicAlias = /[-_\s]?nic\d*$/i.test(candName);
+			var priIsNicAlias = /[-_\s]?nic\d*$/i.test(priName);
+			if (priIsNicAlias && !candIsNicAlias) {
+				primary = cand;
+			} else if (priIsNicAlias === candIsNicAlias && primary.detected_by === 'manual' && cand.detected_by !== 'manual') {
+				primary = cand;
+			}
+		}
+
+		var macs = [];
+		var active = false, manual = false, manualEnabled = false, online = false, arpOnline = false;
+		var viaRepeater = false, pldmgrOpen = false, elfldrOpen = false, ftpOpen = false;
+		var bestState = 'unknown';
+
+		members.forEach(function(m) {
+			var mac = (m.mac && m.mac !== '-') ? String(m.mac).trim().toLowerCase() : '';
+			if (mac && macs.indexOf(mac) === -1) macs.push(mac);
+			if (m.active) active = true;
+			if (m.manual) manual = true;
+			if (m.manual_enabled) manualEnabled = true;
+			if (m.online) online = true;
+			if (m.arp_online) arpOnline = true;
+			if (m.via_repeater) viaRepeater = true;
+			if (m.pldmgr_open) pldmgrOpen = true;
+			if (m.elfldr_open) elfldrOpen = true;
+			if (m.ftp_open) ftpOpen = true;
+			var stName = consoleJbState(m);
+			if ((stateRank[stName] || 0) > (stateRank[bestState] || 0))
+				bestState = stName;
+		});
+
+		return {
+			primary: primary,
+			members: members,
+			name: consoleLabel(primary),
+			ip: bucket.ip,
+			mac: macs[0] || '',
+			macs: macs,
+			active: active,
+			manual: manual,
+			manual_enabled: manualEnabled,
+			online: online,
+			arp_online: arpOnline,
+			via_repeater: viaRepeater,
+			pldmgr_open: pldmgrOpen,
+			elfldr_open: elfldrOpen,
+			ftp_open: ftpOpen,
+			jb_state: bestState
+		};
+	});
 }
 
 function modeLabel(mode) {
@@ -314,19 +432,19 @@ function warningText(code) {
 	case 'no_consoles':
 		return _('No PS5 console selected yet. Turn on your PS5 or add it from the device list below.');
 	case 'no_console_ips':
-		return _('No PS5 IP address configured yet. Add your PS5 from the device list below or in Settings.');
+		return _('No PS5 IP address configured yet. Add your PS5 from the device list below or in Basic Settings.');
 	case 'repeater_mac_rewrite':
-		return _('Console %s connects through a wireless repeater (%s). Switch Blocking mode to "Consoles only (by IP address)" in Settings.').format(arg1, arg2.toUpperCase());
+		return _('Console %s connects through a wireless repeater (%s). Switch Blocking mode to "Consoles only (by IP address)" in Basic Settings.').format(arg1, arg2.toUpperCase());
 	case 'repeater_shield_no_mac':
 		return _('Temporary repeater shield is enabled, waiting to detect the repeater MAC address.');
 	case 'not_applied':
-		return _('Rules are not loaded yet. Click "Re-apply rules" in Diagnostics.');
+		return _('Rules are not loaded yet. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'openclash_dns_bypass':
 		return _('OpenClash DNS redirect is set to firewall hijack (mode 2), bypassing router DNS. Switch OpenClash "Redirect Local DNS" to dnsmasq mode (1).');
 	case 'openclash_dns_port_collision':
 		return _('OpenClash %s DNS hijack is pointing to PS5-only port :%s instead of the router main DNS. Re-apply ps5block rules and restart OpenClash.').format(arg1 || 'IPv4/IPv6', arg2 || '5553');
 	case 'ipv6_aaaa_not_blocked':
-		return _('Isolated DNS sinkhole did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Diagnostics.');
+		return _('Isolated DNS sinkhole did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'openclash_bypass_not_loaded':
 		return _('Console %s is configured in OpenClash bypass but not yet loaded. Reload OpenClash to apply.').format(arg1);
 	case 'openclash_fakeip_console':
@@ -336,17 +454,17 @@ function warningText(code) {
 	case 'ssr_console_proxied':
 		return _('Console %s is routed through SSR Plus+; PS5 rules still run ahead of SSR Plus+ (-170/-160 vs 0).').format(arg1);
 	case 'ip_mode_ipv6_lan':
-		return _('LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Diagnostics.');
+		return _('LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Status & Diagnostics.');
 	case 'dns_missing':
-		return _('Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Diagnostics.');
+		return _('Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'l3_empty':
-		return _('Update server IP list is empty. Refresh the list in Diagnostics.');
+		return _('Update server IP list is empty. Refresh the list in Status & Diagnostics.');
 	case 'jb_host_root_missing':
-		return _('Jailbreak static files directory %s is missing index.html. Check the path in Settings.').format(arg1);
+		return _('Jailbreak static files directory %s is missing index.html. Check the path in Basic Settings.').format(arg1);
 	case 'jb_host_not_running':
-		return _('One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Diagnostics.');
+		return _('One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Status & Diagnostics.');
 	case 'jb_payload_dir_empty':
-		return _('Router payload folder (%s) is empty. Upload .elf/.bin files in "Send Payload" or copy them to this directory.').format(arg1 || '/etc/ps5block/payloads');
+		return _('Router payload folder (%s) is empty. Upload .elf/.bin files in "Payloads & Tools" or copy them to this directory.').format(arg1 || '/etc/ps5block/payloads');
 	default:
 		return code;
 	}
@@ -393,11 +511,15 @@ return view.extend({
 	updateRunState: null,
 	updatePollTimer: null,
 	updateDisconnects: 0,
+	updateAutoCheckDraft: false,
+	updateMirrorMode: '',
+	updateMirrorCustom: '',
 
 	load: function() {
 		try {
 			var saved = window.sessionStorage.getItem('ps5jb_tab');
-			if (saved && [ 'overview', 'payload', 'settings', 'diagnostics' ].indexOf(saved) !== -1)
+			if (saved === 'diagnostics') saved = 'status';
+			if (saved && VALID_TABS.indexOf(saved) !== -1)
 				this.activeTab = saved;
 		} catch (e) {}
 
@@ -405,6 +527,12 @@ return view.extend({
 			callStatus(true, false).catch(function(e) { return { _error: String(e) }; }),
 			uci.load('ps5block')
 		]);
+	},
+
+	syncPageFooter: function(tabId) {
+		var footers = document.querySelectorAll('.cbi-page-actions');
+		for (var i = 0; i < footers.length; i++)
+			footers[i].style.display = (tabId === 'settings') ? '' : 'none';
 	},
 
 	refreshUpdateCardDom: function() {
@@ -604,13 +732,13 @@ return view.extend({
 
 		var body = [
 			E('div', { 'class': 'ps5jb-hero-top' }, [
-				E('strong', {}, _('Software Update')),
+				E('h3', { 'style': 'margin:0' }, _('Online Version & Upgrade')),
 				stBadge
 			]),
-			E('div', { 'class': 'ps5jb-console-meta', 'style': 'margin-top:6px' }, [
-				E('span', {}, [ _('Installed: '), E('strong', {}, 'v' + curVer) ]),
-				E('span', {}, [ _('Package tier: '), E('strong', {}, tierLabel(curTier)) ]),
-				E('span', {}, [ _('Package manager: '), E('code', {}, curPm) ])
+			E('div', { 'class': 'ps5jb-console-meta', 'style': 'margin-top:8px' }, [
+				E('span', {}, [ _('Installed:'), ' ', E('strong', {}, 'v' + curVer) ]),
+				E('span', {}, [ _('Package tier:'), ' ', E('strong', {}, tierLabel(curTier)) ]),
+				E('span', {}, [ _('Package manager:'), ' ', E('code', {}, curPm) ])
 			])
 		];
 
@@ -621,18 +749,18 @@ return view.extend({
 				fmtKb(checkMeta.tmp_free_kb), fmtKb(checkMeta.tmp_need_kb),
 				fmtKb(checkMeta.overlay_free_kb), fmtKb(checkMeta.overlay_need_kb)
 			);
-			body.push(E('div', { 'style': 'margin-top:8px;font-size:.92em;line-height:1.5' }, [
+			body.push(E('div', { 'style': 'margin-top:10px;font-size:.92em;line-height:1.55' }, [
 				E('div', {}, [
-					_('Latest release: '), E('strong', {}, 'v' + (checkMeta.latest_version || curVer)),
+					_('Latest release:'), ' ', E('strong', {}, 'v' + (checkMeta.latest_version || curVer)),
 					checkMeta.cached ? (' · ' + _('cached')) : '',
 					checkMeta.checked_at ? (' · ' + fmtTime(checkMeta.checked_at)) : ''
 				]),
-				noteText ? E('div', { 'style': 'opacity:.88;margin-top:2px' }, noteText) : '',
-				checkMeta.asset_name ? E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
-					_('Matched package: '), E('code', {}, checkMeta.asset_name),
+				noteText ? E('div', { 'style': 'opacity:.88;margin-top:4px' }, noteText) : '',
+				checkMeta.asset_name ? E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:4px' }, [
+					_('Matched package:'), ' ', E('code', {}, checkMeta.asset_name),
 					' (', fmtBytes(checkMeta.asset_size || 0), ' · SHA-256 ', E('code', {}, shortSha), ')'
 				]) : '',
-				E('div', { 'style': 'opacity:.8;font-size:90%;margin-top:2px' }, [
+				E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:4px' }, [
 					spaceLine, ' ',
 					checkMeta.space_ok ? badge('ok', _('Space OK')) : badge('bad', _('Low disk space'))
 				])
@@ -700,7 +828,123 @@ return view.extend({
 		return E('div', { 'class': 'ps5jb-card', 'style': 'margin-bottom:14px' }, body);
 	},
 
+	saveUpdatePrefs: function() {
+		var self = this;
+		var autoCheckEl = document.getElementById('ps5jb-upd-autocheck');
+		var modeEl = document.getElementById('ps5jb-upd-mirror-mode');
+		var customEl = document.getElementById('ps5jb-upd-mirror-custom');
+		var autoCheck = autoCheckEl ? !!autoCheckEl.checked : !!self.updateAutoCheckDraft;
+		var mode = modeEl ? String(modeEl.value || '') : self.updateMirrorMode;
+		var rawMirror = (mode === '__custom__')
+			? String((customEl ? customEl.value : self.updateMirrorCustom) || '').trim()
+			: mode;
+
+		if (mode === '__custom__' && !rawMirror) {
+			ui.addNotification(null, E('p', [ _('Enter a custom HTTPS mirror prefix or select GitHub Direct.') ]), 'warning');
+			return Promise.resolve();
+		}
+		if (!isValidMirrorPrefix(rawMirror)) {
+			ui.addNotification(null, E('p', [ _('Mirror prefix must be a valid HTTPS URL (for example https://ghfast.top/).') ]), 'warning');
+			return Promise.resolve();
+		}
+
+		var normalized = normalizeMirrorPrefix(rawMirror);
+		var savedVal = normalized ? (normalized + '/') : '';
+		uci.set('ps5block', 'main', 'update_auto_check', autoCheck ? '1' : '0');
+		if (savedVal)
+			uci.set('ps5block', 'main', 'update_mirror_prefix', savedVal);
+		else
+			uci.unset('ps5block', 'main', 'update_mirror_prefix');
+
+		return uci.save().then(function() {
+			return uci.apply();
+		}).then(function() {
+			self.updateAutoCheckDraft = autoCheck;
+			var ms = mirrorPresetState(savedVal);
+			self.updateMirrorMode = ms.mode;
+			self.updateMirrorCustom = ms.custom;
+			if (ui.changes && ui.changes.init)
+				ui.changes.init();
+			ui.addNotification(null, E('p', [ _('Update preferences saved.') ]), 'info');
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', [ _('Saving update preferences failed: %s').format(String((e && e.message) || e || '?')) ]), 'danger');
+		});
+	},
+
+	renderUpdatePrefsCard: function() {
+		var self = this;
+		var mirrorSelect = E('select', {
+			'id': 'ps5jb-upd-mirror-mode',
+			'class': 'cbi-input-select',
+			'change': function(ev) {
+				self.updateMirrorMode = ev.target.value;
+				var customEl = document.getElementById('ps5jb-upd-mirror-custom');
+				if (customEl)
+					customEl.style.display = (self.updateMirrorMode === '__custom__') ? '' : 'none';
+			}
+		}, UPDATE_MIRROR_PRESETS.map(function(item) {
+			var label = item.labelKey === 'direct' ? _('GitHub Direct (default)')
+				: (item.labelKey === 'custom' ? _('Custom mirror prefix...') : item.label);
+			var opt = E('option', { 'value': item.value }, label);
+			if (self.updateMirrorMode === item.value) opt.selected = true;
+			return opt;
+		}));
+
+		var customInput = E('input', {
+			'id': 'ps5jb-upd-mirror-custom',
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'placeholder': 'https://ghfast.top/',
+			'value': self.updateMirrorCustom || '',
+			'style': (self.updateMirrorMode === '__custom__' ? '' : 'display:none;') + 'margin-top:6px;width:100%;max-width:360px',
+			'input': function(ev) { self.updateMirrorCustom = ev.target.value.trim(); }
+		});
+
+		var autoCheckInput = E('input', {
+			'id': 'ps5jb-upd-autocheck',
+			'type': 'checkbox',
+			'checked': self.updateAutoCheckDraft ? 'checked' : null,
+			'change': function(ev) { self.updateAutoCheckDraft = !!ev.target.checked; }
+		});
+
+		return E('div', { 'class': 'ps5jb-card' }, [
+			E('div', { 'class': 'ps5jb-diag-head' }, [
+				E('h3', {}, _('Update Source & Schedule'))
+			]),
+			E('div', { 'class': 'ps5jb-pref-row' }, [
+				E('div', { 'class': 'ps5jb-pref-label' }, _('Silent update check (24h cache)')),
+				E('div', { 'class': 'ps5jb-pref-ctrl' }, [
+					E('label', { 'class': 'ps5jb-pref-check' }, [
+						autoCheckInput,
+						E('span', {}, _('Check for new releases automatically in background'))
+					]),
+					E('div', { 'class': 'ps5jb-subline' },
+						_('Optional (off by default). Silently checks for new releases at most once every 24 hours using a /tmp cache without blocking page rendering.'))
+				])
+			]),
+			E('div', { 'class': 'ps5jb-pref-row' }, [
+				E('div', { 'class': 'ps5jb-pref-label' }, _('GitHub download mirror prefix (optional)')),
+				E('div', { 'class': 'ps5jb-pref-ctrl' }, [
+					E('div', {}, [ mirrorSelect ]),
+					customInput,
+					E('div', { 'class': 'ps5jb-subline' },
+						_('Optional HTTPS proxy prefix (e.g. https://ghfast.top/) prepended only to verified official GitHub Release downloads, with automatic direct fallback.'))
+				])
+			]),
+			E('div', { 'class': 'ps5jb-subline', 'style': 'margin-top:4px' },
+				_('Packages are downloaded strictly from official whitelisted release URLs with full SHA-256 verification. Standard and -core packages upgrade strictly within their own tier.')),
+			E('div', { 'class': 'ps5jb-actions' }, [
+				E('button', {
+					'class': 'cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(self, 'saveUpdatePrefs')
+				}, _('Save Update Settings'))
+			])
+		]);
+	},
+
 	switchTab: function(tabId) {
+		if (tabId === 'diagnostics') tabId = 'status';
+		if (VALID_TABS.indexOf(tabId) === -1) tabId = 'overview';
 		this.activeTab = tabId;
 		try { window.sessionStorage.setItem('ps5jb_tab', tabId); } catch (e) {}
 
@@ -714,6 +958,7 @@ return view.extend({
 			var show = panes[j].getAttribute('data-pane') === tabId;
 			panes[j].classList.toggle('is-active', show);
 		}
+		this.syncPageFooter(tabId);
 	},
 
 	checkPort: function(target) {
@@ -948,6 +1193,40 @@ return view.extend({
 		});
 	},
 
+	consoleGroupAction: function(members, action, fallbackName) {
+		var list = members || [];
+		var seen = {};
+		var queue = [];
+		list.forEach(function(m) {
+			if (action === 'remove' && !m.manual) return;
+			var macVal = (m.mac && m.mac !== '-') ? m.mac : '';
+			var ipVal = (m.ip && m.ip !== '-') ? m.ip : '';
+			var key = macVal + '|' + ipVal;
+			if (seen[key]) return;
+			seen[key] = true;
+			queue.push({ mac: macVal, ip: ipVal, name: consoleLabel(m) || fallbackName || 'PS5' });
+		});
+		if (!queue.length) return Promise.resolve();
+
+		var chain = Promise.resolve();
+		var failed = null;
+		queue.forEach(function(item) {
+			chain = chain.then(function() {
+				if (failed) return;
+				return callConsole(item.mac, item.ip, action, action === 'include' ? item.name : '').then(function(res) {
+					if (res && res.result !== 0) failed = res.error || res.result;
+				});
+			});
+		});
+		return chain.then(function() {
+			if (failed) {
+				ui.addNotification(null, E('p', [ _('Operation failed: %s').format(failed) ]), 'danger');
+				return;
+			}
+			window.location.reload();
+		});
+	},
+
 	renderHero: function(st) {
 		var self = this;
 
@@ -958,8 +1237,9 @@ return view.extend({
 		}
 
 		var jb = st.jb_host || {}, R = st.repeater_shield || {}, consoles = st.consoles || [];
+		var physicalConsoles = groupPhysicalConsoles(consoles);
 		var global = st.mode === 'global';
-		var activeConsoles = consoles.filter(function(c) { return c.active; }).length;
+		var activeConsoles = physicalConsoles.filter(function(c) { return c.active; }).length;
 		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
 		var jbHttpPort = jb.http_port || 18080;
 		var jbPreviewUrl = 'http://' + jbLanIp + ':' + jbHttpPort + '/';
@@ -980,7 +1260,7 @@ return view.extend({
 		}
 
 		var jbPillKind = !st.enabled || !jb.enabled ? 'off' : (jb.active ? 'ok' : 'bad');
-		var jbPillText = !st.enabled || !jb.enabled ? _('Off') : (jb.active ? _('Running') : _('Error'));
+		var jbPillText = !st.enabled || !jb.enabled ? _('Off') : (jb.active ? _('Running') : _('Service error'));
 		var blkPillKind = !st.enabled ? 'off' : ((!st.applied || st.error) ? 'bad' : ((global || activeConsoles > 0 || R.active) ? 'ok' : 'warn'));
 		var blkPillText = !st.enabled ? _('Off') : (global ? _('Whole network') : _('%d console(s)').format(activeConsoles));
 
@@ -989,10 +1269,10 @@ return view.extend({
 			pill(blkPillKind, _('Update protection'), blkPillText),
 			pill('info', _('Firmware entry'), jbModeLabel(jb.mode))
 		];
-		if (consoles.length) {
+		if (physicalConsoles.length) {
 			var readyCount = 0, waitingCount = 0, unknownCount = 0;
-			consoles.forEach(function(c) {
-				var js = consoleJbState(c);
+			physicalConsoles.forEach(function(c) {
+				var js = c.jb_state;
 				if (js === 'jailbroken') readyCount++;
 				else if (js === 'not_jailbroken') waitingCount++;
 				else if (js === 'unknown') unknownCount++;
@@ -1003,7 +1283,7 @@ return view.extend({
 				pills.push(pill('ok', _('PS5 status'), _('%d jailbroken').format(readyCount)));
 			else if (waitingCount > 0)
 				pills.push(pill('warn', _('PS5 status'), _('%d online (not jailbroken)').format(waitingCount)));
-			else if (unknownCount === consoles.length)
+			else if (unknownCount === physicalConsoles.length)
 				pills.push(pill(st.fast ? 'info' : 'off', _('PS5 status'), st.fast ? _('Checking…') : _('Unchecked')));
 			else
 				pills.push(pill('off', _('PS5 status'), _('Offline')));
@@ -1075,7 +1355,7 @@ return view.extend({
 				'class': 'cbi-button cbi-button-action',
 				'click': function(ev) {
 					ev.preventDefault();
-					self.switchTab('diagnostics');
+					self.switchTab('update');
 				}
 			}, _('View Update')));
 		}
@@ -1094,7 +1374,7 @@ return view.extend({
 
 		if (st.enabled && jb.active) {
 			cardChildren.push(E('div', { 'class': 'ps5jb-tip' }, [
-				E('strong', {}, _('On your PS5: ')),
+				E('strong', {}, _('On your PS5:')), ' ',
 				_('Open Settings → Guide & Tips, Health & Safety, and Other Information → User\'s Guide, accept the certificate once, then press × to jailbreak.')
 			]));
 		}
@@ -1122,23 +1402,23 @@ return view.extend({
 			return E('div', {});
 
 		var consoles = st.consoles || [], global = st.mode === 'global', ipMode = st.mode === 'ip';
+		var physicalConsoles = groupPhysicalConsoles(consoles);
 		var showRepeater = uci.get('ps5block', 'main', 'show_repeater_opts') === '1';
 		var payloadPort = st.payload_port || 9021;
 		var pldmgrPort = st.pldmgr_port || 8084;
 		var ftpPort = st.ftp_port || 2121;
 		var out = [];
 
-		/* ---- My PS5 Consoles (responsive cards) ---- */
+		/* ---- My PS5 Consoles (deduplicated per physical PS5) ---- */
 		var cards = [];
-		if (!consoles.length) {
+		if (!physicalConsoles.length) {
 			cards.push(E('div', { 'class': 'ps5jb-card', 'style': 'margin-bottom:0' }, [
 				E('em', {}, _('No PS5 consoles found yet. Power on your PS5 on this network or add it from the LAN device list below.'))
 			]));
 		} else {
-			consoles.forEach(function(c) {
-				var macVal = (c.mac && c.mac !== '-') ? c.mac : '';
-				var ipVal = (c.ip && c.ip !== '-') ? c.ip : '';
-				var jbState = consoleJbState(c);
+			physicalConsoles.forEach(function(c) {
+				var ipVal = c.ip || '';
+				var jbState = c.jb_state;
 
 				var stateBadge;
 				if (!st.enabled) stateBadge = badge('off', _('Service off'));
@@ -1148,10 +1428,16 @@ return view.extend({
 				else stateBadge = badge('warn', _('Not managed'));
 
 				var metaItems = [
-					E('span', {}, [ _('IP: '), E('strong', {}, ipVal || '—') ])
+					E('span', {}, [ _('IP:'), ' ', E('strong', {}, ipVal || '—') ])
 				];
-				if (macVal)
-					metaItems.push(E('span', {}, [ 'MAC: ', E('code', {}, macVal.toUpperCase()) ]));
+				if (c.macs.length) {
+					metaItems.push(E('span', {}, [
+						'MAC: ',
+						E('code', {}, c.macs.map(function(m) { return m.toUpperCase(); }).join(' / '))
+					]));
+				}
+				if (c.macs.length > 1)
+					metaItems.push(badge('info', _('Dual-NIC')));
 				if (showRepeater && c.via_repeater)
 					metaItems.push(badge('info', _('Via repeater')));
 
@@ -1173,18 +1459,18 @@ return view.extend({
 					if (c.active) {
 						btns.push(E('button', {
 							'class': 'cbi-button cbi-button-negative',
-							'click': ui.createHandlerFn(self, 'consoleAction', macVal, ipVal, 'exclude', '')
+							'click': ui.createHandlerFn(self, 'consoleGroupAction', c.members, 'exclude', c.name)
 						}, _('Pause')));
 					} else {
 						btns.push(E('button', {
 							'class': 'cbi-button cbi-button-positive',
-							'click': ui.createHandlerFn(self, 'consoleAction', macVal, ipVal, 'include', consoleLabel(c))
+							'click': ui.createHandlerFn(self, 'consoleGroupAction', c.members, 'include', c.name)
 						}, _('Enable')));
 					}
 					if (c.manual) {
 						btns.push(E('button', {
 							'class': 'cbi-button',
-							'click': ui.createHandlerFn(self, 'consoleAction', macVal, ipVal, 'remove', '')
+							'click': ui.createHandlerFn(self, 'consoleGroupAction', c.members, 'remove', c.name)
 						}, _('Remove')));
 					}
 				}
@@ -1199,13 +1485,13 @@ return view.extend({
 				if (ipVal) {
 					btns.push(E('button', {
 						'class': 'cbi-button cbi-button-action',
-						'click': ui.createHandlerFn(self, 'sendPayload', ipVal, consoleLabel(c), payloadPort)
+						'click': ui.createHandlerFn(self, 'sendPayload', ipVal, c.name, payloadPort)
 					}, _('Send Payload')));
 				}
 
 				cards.push(E('div', { 'class': 'ps5jb-console-card' }, [
 					E('div', { 'class': 'ps5jb-console-head' }, [
-						E('span', { 'class': 'ps5jb-console-name' }, consoleLabel(c)),
+						E('span', { 'class': 'ps5jb-console-name' }, c.name),
 						stateBadge
 					]),
 					E('div', { 'class': 'ps5jb-console-meta' }, metaItems),
@@ -1230,113 +1516,17 @@ return view.extend({
 			E('div', { 'class': 'ps5jb-grid' }, cards)
 		);
 
-		/* ---- IPv6 Anti-Leak Self-Check (4 pure-local live checks) ---- */
-		if (st.ipv6_check) {
-			var v6 = st.ipv6_check;
-			var v6OverallBadge = v6.overall === 'ok' ? badge('ok', _('Protected'))
-				: (v6.overall === 'checking' ? badge('info', _('Checking…'))
-				: (v6.overall === 'ipv4_only' ? badge('info', _('IPv4 only'))
-				: (v6.overall === 'bad' ? badge('bad', _('Leak risk'))
-				: (v6.overall === 'warn' ? badge('warn', _('Needs attention')) : badge('off', _('Off'))))));
-
-			var aaaaBadge = v6.aaaa_test === 'blocked' ? badge('ok', _('NXDOMAIN'))
-				: (v6.aaaa_test === 'resolves' ? badge('bad', _('Resolves AAAA!'))
-				: (v6.aaaa_test === 'nodata' ? badge('bad', _('Not NXDOMAIN!'))
-				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed'))
-				: (st.fast ? badge('info', _('Checking…')) : badge('off', _('Skipped'))))));
-
-			var v6RuleLabels = {
-				redirect_lan: _('LAN IPv6 → :5554 update-only guard (zero non-PS5 impact)'),
-				local_lan: _('LAN local IPv6 → :5554 update-only guard'),
-				strict_lan: _('LAN strict drop (dns_strict_v6_lan) + local :5554'),
-				redirect: _('Console IPv6 → :5553 isolated sinkhole'),
-				local: _('Console local IPv6 → :5553 isolated sinkhole'),
-				strict: _('Console strict drop (dns_strict_v6) + local :5553'),
-				none: _('Not configured')
-			};
-			var v6RuleLabel = v6RuleLabels[v6.dns_v6_rule] || v6RuleLabels.none;
-			var isStrictV6 = v6.dns_v6_rule === 'strict_lan' || v6.dns_v6_rule === 'strict';
-			var isRedirV6 = v6.dns_v6_rule === 'redirect_lan' || v6.dns_v6_rule === 'redirect';
-			var v6DnsBadge = !st.enabled ? badge('off', _('Off'))
-				: (v6.dns_v6_active ? badge('ok', isStrictV6 ? _('Strict drop') : _('Redirect active')) : badge('warn', _('Not loaded')));
-			var v6DnsDetail = isRedirV6
-				? _('%s · Hits: %d · Leaked dropped: %d').format(v6RuleLabel, v6.dns_v6_packets || 0, v6.dns_v6_leaked_dropped || 0)
-				: _('%s · Hits: %d').format(v6RuleLabel, v6.dns_v6_packets || 0);
-
-			var ocPortCollision = !!(v6.oc_running && (!v6.oc_v6_hijack_ok || !v6.oc_v4_hijack_ok));
-			var v6L3Badge = ocPortCollision ? badge('bad', _('Port :5553 collision!'))
-				: (!st.enabled ? badge('off', _('Off'))
-				: (v6.l3_v6_active ? badge('ok', _('Active'))
-				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded')))));
-			var l3RuleName = v6.l3_v6_scope === 'lan' ? 'l3_v6_lan' : 'l3_v6';
-			var v6L3Header = [
-				E('span', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
-			];
-			if (v6.l3_v6_pure_updates)
-				v6L3Header.push(' ', badge('ok', _('Update-only CDN')));
-			var v6L3Lines = [ E('div', {}, v6L3Header) ];
-			if (v6.oc_running) {
-				if (!v6.oc_v4_hijack_ok) {
-					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
-						badge('bad', _('OpenClash IPv4 hijack → :%s (Collision!)').format(v6.oc_v4_hijack_port || '5553'))
-					]));
-				}
-				if (!v6.oc_v6_hijack_ok) {
-					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
-						badge('bad', _('OpenClash IPv6 hijack → :%s (Collision!)').format(v6.oc_v6_hijack_port || '5553'))
-					]));
-				} else if (v6.oc_v6_hijack) {
-					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
-						_('OpenClash IPv6 hijack target: :%s (not :5553, OK)').format(v6.oc_v6_hijack_port || '53')));
-				} else {
-					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
-						_('OpenClash IPv6 hijack: none (OK)')));
-				}
-			} else {
-				v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
-					_('OpenClash not running (no DNS hijack conflict)')));
-			}
-
-			var v6SinkIp = v6.sinkhole_ip || '127.0.0.1';
-			var v6SinkPort = v6.sinkhole_port || v6.main_dns_port || 53;
-			var v6AaaaDetail = [
-				E('div', {}, _('Local probe %s:%d · %s').format(v6SinkIp, v6SinkPort, 'dus01.ps5.update.playstation.net'))
-			];
-			if (v6.main_dns_clean) {
-				v6AaaaDetail.push(E('div', { 'class': 'ps5jb-badge-row' }, [
-					badge('ok', _('Main dnsmasq zero-pollution'))
-				]));
-			}
-
-			var v6Table = E('table', { 'class': 'table ps5jb-diag-table', 'style': 'margin-top:8px' }, [
-				statusRow(
-					_('1. LAN IPv6 dual-stack'),
-					v6.lan_dual_stack ? badge('info', _('Dual-stack on')) : badge('off', _('IPv4 only')),
-					[ E('div', {}, _('RA: %s · DHCPv6: %s').format(v6.lan_ra || 'disabled', v6.lan_dhcpv6 || 'disabled')) ]
-				),
-				statusRow(
-					_('2. Isolated DNS AAAA block'),
-					aaaaBadge,
-					v6AaaaDetail
-				),
-				statusRow(
-					_('3. LAN IPv6 :53 guard'),
-					v6DnsBadge,
-					[ E('div', {}, v6DnsDetail) ]
-				),
-				statusRow(
-					_('4. IPv6 L3 shield & OpenClash port'),
-					v6L3Badge,
-					v6L3Lines
-				)
-			]);
-
-			out.push(E('div', { 'class': 'ps5jb-card', 'style': 'margin-top:14px' }, [
-				E('div', { 'class': 'ps5jb-hero-top' }, [
-					E('strong', {}, _('IPv6 Anti-Leak Self-Check')),
-					v6OverallBadge
-				]),
-				E('div', { 'class': 'ps5jb-table-wrap' }, [ v6Table ])
+		/* Keep Overview uncluttered: full IPv6 Anti-Leak Self-Check lives in Status & Diagnostics; only surface an alert here on leak risk. */
+		if (st.ipv6_check && st.ipv6_check.overall === 'bad') {
+			out.push(E('div', { 'class': 'alert-message error', 'style': 'margin:14px 0 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px' }, [
+				E('span', {}, _('IPv6 anti-leak self-check detected a potential update leak or DNS port collision.')),
+				E('button', {
+					'class': 'cbi-button cbi-button-action',
+					'click': function(ev) {
+						ev.preventDefault();
+						self.switchTab('status');
+					}
+				}, _('View Status & Diagnostics'))
 			]));
 		}
 
@@ -1401,7 +1591,7 @@ return view.extend({
 		if (!st || st._error || st.version === undefined)
 			return E('div', {});
 
-		var consoles = (st.consoles || []).filter(function(c) { return c.ip && c.ip !== '-'; });
+		var consoles = groupPhysicalConsoles(st.consoles || []).filter(function(c) { return !!c.ip; });
 		var port = st.payload_port || 9021;
 		var pldmgrPort = st.pldmgr_port || 8084;
 		var ftpPort = st.ftp_port || 2121;
@@ -1416,7 +1606,7 @@ return view.extend({
 				if (consoles[i].ip === targetIp) { found = consoles[i]; break; }
 			}
 			if (!found) return [];
-			var js = consoleJbState(found);
+			var js = found.jb_state;
 			var nodes = [
 				jbStateBadge(js, !!st.fast),
 				portChip('pldmgr :' + pldmgrPort, !!found.pldmgr_open, _('Payload Manager HTTP API')),
@@ -1452,11 +1642,11 @@ return view.extend({
 		});
 
 		consoles.forEach(function(c) {
-			var js = consoleJbState(c);
+			var js = c.jb_state;
 			var suffix = js === 'jailbroken' ? (' · ' + _('Jailbroken'))
 				: (js === 'not_jailbroken' ? (' · ' + _('Not jailbroken')) : (' · ' + _('Offline')));
 			var opt = E('option', { 'value': c.ip }, '%s (%s%s)'.format(
-				consoleLabel(c), c.ip, suffix
+				c.name, c.ip, suffix
 			));
 			if (self.payloadTarget === c.ip) opt.selected = true;
 			selectEl.appendChild(opt);
@@ -1489,7 +1679,7 @@ return view.extend({
 
 		function getLabel(ip) {
 			for (var i = 0; i < consoles.length; i++) {
-				if (consoles[i].ip === ip) return consoleLabel(consoles[i]) + ' (' + ip + ')';
+				if (consoles[i].ip === ip) return consoles[i].name + ' (' + ip + ')';
 			}
 			return ip;
 		}
@@ -1530,7 +1720,7 @@ return view.extend({
 			routerPayloads.forEach(function(item, idx) {
 				var servedLabel = item.served
 					? _('%d time(s) · %s').format(item.served, fmtTime(item.last_served))
-					: _('Never');
+					: _('Not served yet');
 				libTable.appendChild(E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td' }, String(idx + 1)),
 					E('td', { 'class': 'td' }, E('code', {}, item.name)),
@@ -1623,7 +1813,7 @@ return view.extend({
 				E('p', { 'style': 'opacity:.85;margin-top:8px' },
 					_('Files here are served in natural filename order (for example 10-kstuff.elf, 20-ps5upload.elf) over HTTP right after jailbreak, with a %ss cooldown after each confirmed download. Updates take effect immediately without restarting.').format(delaySec)),
 				E('div', { 'class': 'ps5jb-console-meta', 'style': 'margin-bottom:8px' }, [
-					E('span', {}, [ _('Folder: '), E('code', {}, payloadDir) ]),
+					E('span', {}, [ _('Folder:'), ' ', E('code', {}, payloadDir) ]),
 					E('span', {}, _('Cooldown: %ss').format(delaySec))
 				]),
 				E('div', { 'class': 'ps5jb-field-row' }, [
@@ -1719,7 +1909,7 @@ return view.extend({
 		]);
 	},
 
-	renderDiagnosticsLive: function(st) {
+	renderStatusLive: function(st) {
 		var self = this;
 		if (!st || st._error || st.version === undefined)
 			return E('div', {});
@@ -1740,7 +1930,7 @@ return view.extend({
 			});
 		}
 
-		/* ---- 0. Diagnostics Architecture Summary & Quick Operations Toolbar ---- */
+		/* ---- 0. Runtime Status Architecture Summary & Maintenance Toolbar ---- */
 		var jbLanIp = jb.lan_ip || window.location.hostname || '192.168.1.1';
 		var jbHttpPort = jb.http_port || 18080;
 		var jbHttpsPort = jb.https_port || 18443;
@@ -1845,8 +2035,115 @@ return view.extend({
 			E('div', { 'class': 'ps5jb-actions', 'style': 'margin-top:12px' }, diagActions)
 		]));
 
-		/* ---- 1. Software Update Card ---- */
-		out.push(E('div', { 'id': 'ps5jb-update-card' }, self.renderUpdateCard(st)));
+		/* ---- 1. IPv6 Anti-Leak Self-Check (4 pure-local live checks) ---- */
+		if (st.ipv6_check) {
+			var v6 = st.ipv6_check;
+			var v6OverallBadge = v6.overall === 'ok' ? badge('ok', _('Protected'))
+				: (v6.overall === 'checking' ? badge('info', _('Checking…'))
+				: (v6.overall === 'ipv4_only' ? badge('info', _('IPv4 only'))
+				: (v6.overall === 'bad' ? badge('bad', _('Leak risk'))
+				: (v6.overall === 'warn' ? badge('warn', _('Needs attention')) : badge('off', _('Off'))))));
+
+			var aaaaBadge = v6.aaaa_test === 'blocked' ? badge('ok', _('NXDOMAIN'))
+				: (v6.aaaa_test === 'resolves' ? badge('bad', _('Resolves AAAA!'))
+				: (v6.aaaa_test === 'nodata' ? badge('bad', _('Not NXDOMAIN!'))
+				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed'))
+				: (st.fast ? badge('info', _('Checking…')) : badge('off', _('Skipped'))))));
+
+			var v6RuleLabels = {
+				redirect_lan: _('LAN IPv6 → :5554 update-only guard (zero non-PS5 impact)'),
+				local_lan: _('LAN local IPv6 → :5554 update-only guard'),
+				strict_lan: _('LAN strict drop (dns_strict_v6_lan) + local :5554'),
+				redirect: _('Console IPv6 → :5553 isolated sinkhole'),
+				local: _('Console local IPv6 → :5553 isolated sinkhole'),
+				strict: _('Console strict drop (dns_strict_v6) + local :5553'),
+				none: _('Not configured')
+			};
+			var v6RuleLabel = v6RuleLabels[v6.dns_v6_rule] || v6RuleLabels.none;
+			var isStrictV6 = v6.dns_v6_rule === 'strict_lan' || v6.dns_v6_rule === 'strict';
+			var isRedirV6 = v6.dns_v6_rule === 'redirect_lan' || v6.dns_v6_rule === 'redirect';
+			var v6DnsBadge = !st.enabled ? badge('off', _('Off'))
+				: (v6.dns_v6_active ? badge('ok', isStrictV6 ? _('Strict drop') : _('Redirect active')) : badge('warn', _('Not loaded')));
+			var v6DnsDetail = isRedirV6
+				? _('%s · Hits: %d · Leaked dropped: %d').format(v6RuleLabel, v6.dns_v6_packets || 0, v6.dns_v6_leaked_dropped || 0)
+				: _('%s · Hits: %d').format(v6RuleLabel, v6.dns_v6_packets || 0);
+
+			var ocPortCollision = !!(v6.oc_running && (!v6.oc_v6_hijack_ok || !v6.oc_v4_hijack_ok));
+			var v6L3Badge = ocPortCollision ? badge('bad', _('Port :5553 collision!'))
+				: (!st.enabled ? badge('off', _('Off'))
+				: (v6.l3_v6_active ? badge('ok', _('Active'))
+				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded')))));
+			var l3RuleName = v6.l3_v6_scope === 'lan' ? 'l3_v6_lan' : 'l3_v6';
+			var v6L3Header = [
+				E('span', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
+			];
+			if (v6.l3_v6_pure_updates)
+				v6L3Header.push(' ', badge('ok', _('Update-only CDN')));
+			var v6L3Lines = [ E('div', {}, v6L3Header) ];
+			if (v6.oc_running) {
+				if (!v6.oc_v4_hijack_ok) {
+					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
+						badge('bad', _('OpenClash IPv4 hijack → :%s (Collision!)').format(v6.oc_v4_hijack_port || '5553'))
+					]));
+				}
+				if (!v6.oc_v6_hijack_ok) {
+					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
+						badge('bad', _('OpenClash IPv6 hijack → :%s (Collision!)').format(v6.oc_v6_hijack_port || '5553'))
+					]));
+				} else if (v6.oc_v6_hijack) {
+					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
+						_('OpenClash IPv6 hijack target: :%s (not :5553, OK)').format(v6.oc_v6_hijack_port || '53')));
+				} else {
+					v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
+						_('OpenClash IPv6 hijack: none (OK)')));
+				}
+			} else {
+				v6L3Lines.push(E('div', { 'class': 'ps5jb-subline' },
+					_('OpenClash not running (no DNS hijack conflict)')));
+			}
+
+			var v6SinkIp = v6.sinkhole_ip || '127.0.0.1';
+			var v6SinkPort = v6.sinkhole_port || v6.main_dns_port || 53;
+			var v6AaaaDetail = [
+				E('div', {}, _('Local probe %s:%d · %s').format(v6SinkIp, v6SinkPort, 'dus01.ps5.update.playstation.net'))
+			];
+			if (v6.main_dns_clean) {
+				v6AaaaDetail.push(E('div', { 'class': 'ps5jb-badge-row' }, [
+					badge('ok', _('Main dnsmasq zero-pollution'))
+				]));
+			}
+
+			var v6Table = E('table', { 'class': 'table ps5jb-diag-table' }, [
+				statusRow(
+					_('1. LAN IPv6 dual-stack'),
+					v6.lan_dual_stack ? badge('info', _('Dual-stack on')) : badge('off', _('IPv4 only')),
+					[ E('div', {}, _('RA: %s · DHCPv6: %s').format(v6.lan_ra || 'disabled', v6.lan_dhcpv6 || 'disabled')) ]
+				),
+				statusRow(
+					_('2. Isolated DNS AAAA block'),
+					aaaaBadge,
+					v6AaaaDetail
+				),
+				statusRow(
+					_('3. LAN IPv6 :53 guard'),
+					v6DnsBadge,
+					[ E('div', {}, v6DnsDetail) ]
+				),
+				statusRow(
+					_('4. IPv6 L3 shield & OpenClash port'),
+					v6L3Badge,
+					v6L3Lines
+				)
+			]);
+
+			out.push(E('div', { 'class': 'ps5jb-card' }, [
+				E('div', { 'class': 'ps5jb-diag-head' }, [
+					E('h3', {}, _('IPv6 Anti-Leak Self-Check')),
+					v6OverallBadge
+				]),
+				E('div', { 'class': 'ps5jb-table-wrap' }, [ v6Table ])
+			]));
+		}
 
 		/* ---- 2. Jailbreak Host & Isolated Dual-Stack DNS Engine ---- */
 		var dnsEngineBadges = [
@@ -1872,7 +2169,7 @@ return view.extend({
 			]),
 			statusRow(_('Isolated DNS engine'), dnsL.sinkhole_running ? badge('ok', _('Active')) : badge(st.enabled ? 'warn' : 'off', _('Stopped')), [
 				E('div', {}, [
-					_('Zero-cache dual-stack sinkhole · Upstream: '),
+					_('Zero-cache dual-stack sinkhole · Upstream:'), ' ',
 					E('code', { 'class': 'ps5jb-code-wrap' }, upstreamTarget)
 				]),
 				E('div', { 'class': 'ps5jb-badge-row' }, dnsEngineBadges)
@@ -1892,7 +2189,7 @@ return view.extend({
 						jb.payload_delay_ms !== undefined ? jb.payload_delay_ms : 20000
 					)),
 					E('div', { 'class': 'ps5jb-subline' }, [
-						_('Payload folder: '), E('code', { 'class': 'ps5jb-code-wrap' }, jb.payload_dir || '/etc/ps5block/payloads')
+						_('Payload folder:'), ' ', E('code', { 'class': 'ps5jb-code-wrap' }, jb.payload_dir || '/etc/ps5block/payloads')
 					])
 				]
 			),
@@ -2138,8 +2435,10 @@ return view.extend({
 			var editingPayload = !forceRefresh && pl && activeEl && pl.contains(activeEl) &&
 				(activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT');
 			if (pl && !editingPayload) dom.content(pl, self.renderPayloadLive(st));
-			var dg = document.getElementById('ps5jb-diag-live');
-			if (dg) dom.content(dg, self.renderDiagnosticsLive(st));
+			var stEl = document.getElementById('ps5jb-status-live');
+			if (stEl) dom.content(stEl, self.renderStatusLive(st));
+			var updEl = document.getElementById('ps5jb-update-card');
+			if (updEl) dom.content(updEl, self.renderUpdateCard(st));
 			return st;
 		});
 		var cleanup = function() {
@@ -2153,15 +2452,19 @@ return view.extend({
 	render: function(data) {
 		var st = data[0], self = this, m, s, o;
 		this.lastStatus = st;
+		this.updateAutoCheckDraft = uci.get('ps5block', 'main', 'update_auto_check') === '1';
+		var mirrorInit = mirrorPresetState(uci.get('ps5block', 'main', 'update_mirror_prefix') || '');
+		this.updateMirrorMode = mirrorInit.mode;
+		this.updateMirrorCustom = mirrorInit.custom;
 
 		m = new form.Map('ps5block', null, null);
 
 		/* ---------- settings (single Map to keep all depends() native & bug-free) ---------- */
-		s = m.section(form.NamedSection, 'main', 'ps5block', _('Configuration'));
+		s = m.section(form.NamedSection, 'main', 'ps5block', _('Service Configuration'));
 		s.addremove = false;
 		s.tab('jb_host', _('Jailbreak Host'));
 		s.tab('protect', _('Update Protection'));
-		s.tab('advanced', _('Advanced'));
+		s.tab('advanced', _('Advanced Settings'));
 
 		/* 1. Jailbreak Host tab */
 		o = s.taboption('jb_host', form.Flag, 'jb_host_enabled', _('Enable offline jailbreak host'),
@@ -2323,7 +2626,7 @@ return view.extend({
 		o.datatype = 'ipaddr';
 
 		o = s.taboption('advanced', form.Flag, 'show_proxy_diag', _('Show proxy compatibility panel (OpenClash / SSR+)'),
-			_('Show OpenClash / SSR Plus+ integration details in Diagnostics. Firewall priority compatibility works automatically even when hidden.'));
+			_('Show OpenClash / SSR Plus+ integration details in Status & Diagnostics. Firewall priority compatibility works automatically even when hidden.'));
 		o.default = '0';
 
 		o = s.taboption('advanced', form.Flag, 'show_repeater_opts', _('Show wireless repeater options'),
@@ -2342,16 +2645,6 @@ return view.extend({
 		(((st && st.repeater_shield && st.repeater_shield.detected_macs) || [])).forEach(function(rm) {
 			o.value(rm, String(rm).toUpperCase());
 		});
-
-		o = s.taboption('advanced', form.Flag, 'update_auto_check', _('Silent update check (24h cache)'),
-			_('Optional (off by default). Silently checks for new releases at most once every 24 hours using a /tmp cache without blocking page rendering.'));
-		o.default = '0';
-		o.rmempty = false;
-
-		o = s.taboption('advanced', form.Value, 'update_mirror_prefix', _('GitHub download mirror prefix (optional)'),
-			_('Optional HTTPS proxy prefix (e.g. https://ghfast.top/) prepended only to verified official GitHub Release downloads, with automatic direct fallback.'));
-		o.placeholder = 'https://ghfast.top/';
-		o.rmempty = true;
 
 		/* ---------- Manual Consoles Grid ---------- */
 		s = m.section(form.GridSection, 'console', _('Manual PS5 List'),
@@ -2409,10 +2702,11 @@ return view.extend({
 			}, 300);
 
 			var tabDefs = [
-				[ 'overview', _('Jailbreak Overview') ],
-				[ 'payload', _('Send Payload') ],
-				[ 'settings', _('Settings') ],
-				[ 'diagnostics', _('Diagnostics') ]
+				[ 'overview', _('Console Overview') ],
+				[ 'payload', _('Payloads & Tools') ],
+				[ 'settings', _('Basic Settings') ],
+				[ 'status', _('Status & Diagnostics') ],
+				[ 'update', _('Software Update') ]
 			];
 
 			var tabBar = E('ul', { 'id': 'ps5jb-tabbar', 'class': 'cbi-tabmenu ps5jb-tabs' }, tabDefs.map(function(t) {
@@ -2445,10 +2739,21 @@ return view.extend({
 				'data-pane': 'settings'
 			}, mapEl);
 
-			var diagPane = E('div', {
-				'class': 'ps5jb-pane' + (self.activeTab === 'diagnostics' ? ' is-active' : ''),
-				'data-pane': 'diagnostics'
-			}, E('div', { 'id': 'ps5jb-diag-live' }, self.renderDiagnosticsLive(st)));
+			var statusPane = E('div', {
+				'class': 'ps5jb-pane' + (self.activeTab === 'status' ? ' is-active' : ''),
+				'data-pane': 'status'
+			}, E('div', { 'id': 'ps5jb-status-live' }, self.renderStatusLive(st)));
+
+			var updatePane = E('div', {
+				'class': 'ps5jb-pane' + (self.activeTab === 'update' ? ' is-active' : ''),
+				'data-pane': 'update'
+			}, [
+				E('div', { 'id': 'ps5jb-update-card' }, self.renderUpdateCard(st)),
+				self.renderUpdatePrefsCard()
+			]);
+
+			/* Hide LuCI's global Save & Apply footer unless Basic Settings is active. */
+			setTimeout(function() { self.syncPageFooter(self.activeTab); }, 0);
 
 			return E('div', { 'class': 'ps5jb-page' }, [
 				E('style', {}, PAGE_CSS),
@@ -2459,7 +2764,8 @@ return view.extend({
 				overviewPane,
 				payloadPane,
 				settingsPane,
-				diagPane
+				statusPane,
+				updatePane
 			]);
 		});
 	}

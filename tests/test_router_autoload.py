@@ -2414,6 +2414,197 @@ class TestFrontendAndUiContracts(unittest.TestCase):
         ):
             self.assertIn(token, luci_src, f"LuCI main.js missing v2.3.3 token {token!r}")
 
+    def test_luci_v235_five_tab_ia_and_lmo_trimws_coverage(self) -> None:
+        import importlib.util
+        import struct
+
+        luci_src = LUCI_MAIN_JS.read_text(encoding="utf-8")
+
+        # 5-tab SSR Plus+-inspired IA & strict section separation
+        for token in (
+            "[ 'overview', _('Console Overview') ]",
+            "[ 'payload', _('Payloads & Tools') ]",
+            "[ 'settings', _('Basic Settings') ]",
+            "[ 'status', _('Status & Diagnostics') ]",
+            "[ 'update', _('Software Update') ]",
+            "groupPhysicalConsoles",
+            "consoleGroupAction",
+            "syncPageFooter",
+            "renderUpdatePrefsCard",
+            "saveUpdatePrefs",
+            "self.switchTab('update')",
+            "'data-pane': 'update'",
+        ):
+            self.assertIn(token, luci_src, f"LuCI main.js missing v2.3.5 IA token {token!r}")
+
+        # Software Update must NEVER be embedded inside renderStatusLive, and IPv6 self-check lives in Status, not Overview
+        ov_start = luci_src.index("renderOverviewLive: function(st)")
+        pl_start = luci_src.index("renderPayloadLive: function(st)")
+        st_start = luci_src.index("renderStatusLive: function(st)")
+        up_start = luci_src.index("updateStatus: function(forceRefresh)")
+        overview_body = luci_src[ov_start:pl_start]
+        status_body = luci_src[st_start:up_start]
+        self.assertNotIn("_('IPv6 Anti-Leak Self-Check')", overview_body)
+        self.assertIn("_('IPv6 Anti-Leak Self-Check')", status_body)
+        self.assertNotIn("ps5jb-update-card", status_body)
+        self.assertNotIn("renderUpdateCard(", status_body)
+
+        # Verify every _() key has zero leading/trailing whitespace and resolves via LuCI cbi.js trimws() + sfh_hash()
+        spec = importlib.util.spec_from_file_location("build_lmo_mod", REPO_ROOT / "tools/build_lmo.py")
+        assert spec and spec.loader
+        bl_src = (REPO_ROOT / "tools/build_lmo.py").read_text(encoding="utf-8")
+        bl_ns: dict[str, object] = {}
+        exec(bl_src.split("base = os.path.dirname")[0], bl_ns)
+        sfh_hash = bl_ns["sfh_hash"]
+        luci_trimws = bl_ns["luci_trimws"]
+        assert callable(sfh_hash) and callable(luci_trimws)
+
+        lmo_blob = (REPO_ROOT / "src/usr/lib/lua/luci/i18n/ps5block.zh-cn.lmo").read_bytes()
+        idx_off = struct.unpack(">I", lmo_blob[-4:])[0]
+        count = (len(lmo_blob) - 4 - idx_off) // 16
+        lmo_map: dict[tuple[int, int], str] = {}
+        for i in range(count):
+            kh, vh, off, ln = struct.unpack(">IIII", lmo_blob[idx_off + i * 16 : idx_off + (i + 1) * 16])
+            lmo_map[(kh, vh)] = lmo_blob[off : off + ln].decode("utf-8")
+
+        keys: list[str] = []
+        for m in re.finditer(r"_\('((?:\\.|[^'\\])*)'\)", luci_src):
+            s = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
+            if s not in keys:
+                keys.append(s)
+        for m in re.finditer(r'_\("((?:\\.|[^"\\])*)"\)', luci_src):
+            s = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+            if s not in keys:
+                keys.append(s)
+
+        ws_bad = [k for k in keys if k != luci_trimws(k)]
+        self.assertEqual(ws_bad, [], f"Found _() keys with untrimmed whitespace: {ws_bad}")
+
+        missing = [k for k in keys if (sfh_hash(luci_trimws(k).encode("utf-8")), 1) not in lmo_map]
+        self.assertEqual(missing, [], f"Untranslated _() keys after LuCI trimws(): {missing}")
+
+        expected_zh = {
+            "Console Overview": "主机概览",
+            "Payloads & Tools": "载荷工具",
+            "Basic Settings": "基本设置",
+            "Status & Diagnostics": "运行状态",
+            "Software Update": "软件更新",
+            "On your PS5:": "PS5 操作：",
+            "Installed:": "当前版本：",
+            "Package tier:": "已装档位：",
+            "Package manager:": "包管理器：",
+            "Latest release:": "最新正式版：",
+            "Matched package:": "匹配安装包：",
+            "IP:": "IP：",
+            "Folder:": "目录：",
+            "Payload folder:": "载荷目录：",
+        }
+        for en_key, zh_val in expected_zh.items():
+            resolved = lmo_map.get((sfh_hash(luci_trimws(en_key).encode("utf-8")), 1))
+            self.assertEqual(resolved, zh_val, f"LMO lookup mismatch for {en_key!r}: {resolved!r}")
+
+    def test_jb_host_index_center_stage_and_mismatch_guard(self) -> None:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        for token in (
+            'id="primary-stage"',
+            'class="primary-stage"',
+            "placePrimaryTile",
+            "armMismatchTile",
+            "data-mismatch-armed",
+            "mismatchDesc",
+            "mismatchAct",
+        ):
+            self.assertIn(token, html, f"index.html missing center-stage / mismatch-guard token {token!r}")
+
+    def test_check_upstream_stale_detection_and_build_release_gate(self) -> None:
+        import contextlib
+        import importlib.util
+        import io
+        from datetime import datetime, timezone
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("check_upstream_mod", REPO_ROOT / "tools/check_upstream.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Threshold resolution: defaults, manifest opt-out (0), and CLI override
+        self.assertEqual(mod.resolve_stale_threshold_days({"track": "commit"}), 60)
+        self.assertEqual(mod.resolve_stale_threshold_days({"track": "release"}), 180)
+        self.assertEqual(mod.resolve_stale_threshold_days({"track": "commit", "stale_after_days": 0}, override_days=30), 0)
+        self.assertEqual(mod.resolve_stale_threshold_days({"track": "commit"}, override_days=45), 45)
+
+        ref_now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=timezone.utc)
+        stale_comp = {
+            "id": "relapse",
+            "label": "Relapse",
+            "repo": "example/relapse",
+            "branch": "main",
+            "track": "commit",
+            "pinned_commit": "abc1234",
+        }
+        fresh_comp = {
+            "id": "elnino",
+            "label": "ElNino",
+            "repo": "example/elnino",
+            "branch": "main",
+            "track": "commit",
+            "pinned_commit": "def5678",
+        }
+
+        def fake_fetch_github(url: str, token: str = "") -> list[dict[str, object]]:
+            if "example/relapse" in url:
+                return [{
+                    "sha": "abc1234",
+                    "commit": {"message": "old commit", "committer": {"date": "2026-10-01T00:00:00Z"}},
+                }]
+            return [{
+                "sha": "def5678",
+                "commit": {"message": "fresh commit", "committer": {"date": "2026-12-20T00:00:00Z"}},
+            }]
+
+        with mock.patch.object(mod, "fetch_github_api", side_effect=fake_fetch_github):
+            r_stale = mod.inspect_upstream_component(stale_comp, "", reference_time=ref_now)
+            self.assertFalse(r_stale["drifted"])
+            self.assertTrue(r_stale["stale"])
+            self.assertEqual(r_stale["age_days"], 88)
+
+            r_fresh = mod.inspect_upstream_component(fresh_comp, "", reference_time=ref_now)
+            self.assertFalse(r_fresh["drifted"])
+            self.assertFalse(r_fresh["stale"])
+            self.assertEqual(r_fresh["age_days"], 8)
+
+            stale_buf = io.StringIO()
+            with (
+                mock.patch.object(mod, "verify_local_bundle", return_value=[]),
+                mock.patch.object(mod, "load_manifest", return_value={"components": [stale_comp]}),
+            ):
+                with contextlib.redirect_stdout(stale_buf):
+                    rc_stale = mod.cmd_check(as_json=True, stale_days_override=60, reference_time=ref_now)
+            self.assertEqual(rc_stale, 2)
+            stale_payload = json.loads(stale_buf.getvalue())
+            self.assertTrue(stale_payload["has_stale"])
+            self.assertFalse(stale_payload["has_drift"])
+            self.assertEqual([c["id"] for c in stale_payload["stale_components"]], ["relapse"])
+
+            fresh_buf = io.StringIO()
+            with (
+                mock.patch.object(mod, "verify_local_bundle", return_value=[]),
+                mock.patch.object(mod, "load_manifest", return_value={"components": [fresh_comp]}),
+            ):
+                with contextlib.redirect_stdout(fresh_buf):
+                    rc_fresh = mod.cmd_check(as_json=True, stale_days_override=60, reference_time=ref_now)
+            self.assertEqual(rc_fresh, 0)
+            fresh_payload = json.loads(fresh_buf.getvalue())
+            self.assertFalse(fresh_payload["has_stale"])
+            self.assertFalse(fresh_payload["has_drift"])
+
+        # build_release.py must always verify manifest and expose --check-upstreams gate
+        br_src = (REPO_ROOT / "tools/build_release.py").read_text(encoding="utf-8")
+        self.assertIn("--check-upstreams", br_src)
+        self.assertIn('tools/check_upstream.py"), "verify"', br_src)
+        self.assertIn('tools/check_upstream.py"), "check"', br_src)
+
 
 class TestDiagReportAndSelfUpdate(unittest.TestCase):
     """v2.3.2 tests for sanitized diag-report export, release-manifest.json, and detached background upgrade."""

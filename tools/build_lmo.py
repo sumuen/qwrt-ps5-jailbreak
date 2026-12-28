@@ -5,6 +5,11 @@ import os
 import re
 import struct
 
+def luci_trimws(text: str) -> str:
+    """Match LuCI cbi.js trimws(s): trim edges and collapse ASCII space/tab/newline runs."""
+    return re.sub(r"[ \t\n]+", " ", str(text).strip())
+
+
 def sfh_hash(data: bytes) -> int:
     if not data:
         return 0
@@ -832,7 +837,7 @@ NEW_ZH = {
     "Pure LAN mode disabled: PS5 WAN access restored.": "已关闭纯局域网模式：PS5 外网访问已恢复（仍受防更新保护）。",
     "Disable Pure LAN Mode": "关闭纯局域网模式",
     "Enable Pure LAN Mode": "开启纯局域网（断外网）",
-    "Diagnostics & Operations": "架构总览与快捷运维",
+    "Diagnostics & Operations": "运行总览与快捷维护",
     ":%d PS5 dual-stack": ":%d PS5 双栈隔离",
     ":%d IPv6 update-only": ":%d 全 LAN 纯更新 IPv6 盾",
     "Main dnsmasq has legacy entries": "主 dnsmasq 残留旧规则",
@@ -871,6 +876,54 @@ NEW_ZH = {
     "Optional (off by default). Cuts PS5 IPv4 WAN (and direct PS5 IPv6 WAN) at prerouting -155 ahead of OpenClash/PassWall/Nikki while keeping router jailbreak host and LAN PC access (FTP / Payload) working. Behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain guarded by :5554 + @upd6.":
         "可选（默认关闭）。在 prerouting -155（早于 OpenClash/PassWall/Nikki）直接切断 PS5 的 IPv4 与直连 IPv6 外网，保留路由器离线越狱页与局域网电脑（FTP/推载荷）通信；无线中继改 MAC 场景下切断 IPv4 外网，IPv6 更新仍由 :5554 + @upd6 兜底。",
     "Checking…": "检测中…",
+
+    # v2.3.5 Redesigned 5-tab LuCI IA (SSR Plus+-inspired), dual-NIC grouping & update preferences
+    "Console Overview": "主机概览",
+    "Payloads & Tools": "载荷工具",
+    "Basic Settings": "基本设置",
+    "Status & Diagnostics": "运行状态",
+    "Advanced Settings": "高级设置",
+    "Service Configuration": "服务配置",
+    "Service error": "异常",
+    "Not served yet": "尚未下载",
+    "Dual-NIC": "双网卡",
+    "Online Version & Upgrade": "版本检测与在线升级",
+    "Update Source & Schedule": "更新源与自动检查设置",
+    "Check for new releases automatically in background": "打开页面时在后台自动静默检查新版本",
+    "GitHub Direct (default)": "GitHub 直连（默认）",
+    "Custom mirror prefix...": "自定义镜像前缀...",
+    "Enter a custom HTTPS mirror prefix or select GitHub Direct.": "请输入自定义 HTTPS 镜像前缀，或切回「GitHub 直连」。",
+    "Mirror prefix must be a valid HTTPS URL (for example https://ghfast.top/).": "镜像前缀必须是合法的 HTTPS 地址（例如 https://ghfast.top/）。",
+    "Update preferences saved.": "更新设置已保存。",
+    "Saving update preferences failed: %s": "保存更新设置失败：%s",
+    "Packages are downloaded strictly from official whitelisted release URLs with full SHA-256 verification. Standard and -core packages upgrade strictly within their own tier.":
+        "安装包严格从官方白名单 Release 源下载并在安装前校验完整 SHA-256；标准完整包与精简包（-core）仅在各自档位内升级，互不越界。",
+    "Save Update Settings": "保存更新设置",
+    "IPv6 anti-leak self-check detected a potential update leak or DNS port collision.":
+        "IPv6 防偷跑自检发现潜在更新泄漏或 DNS 端口冲突，请立即检查。",
+    "View Status & Diagnostics": "查看运行状态",
+    "No PS5 IP address configured yet. Add your PS5 from the device list below or in Basic Settings.":
+        "尚未配置 PS5 的 IP 地址。请在下方设备列表或「基本设置」中添加你的 PS5。",
+    'Console %s connects through a wireless repeater (%s). Switch Blocking mode to "Consoles only (by IP address)" in Basic Settings.':
+        "主机 %s 经无线中继（%s）接入，请在「基本设置 → 防升级保护」中将匹配模式切换为「仅游戏主机（按 IP 地址）」。",
+    'Rules are not loaded yet. Click "Re-apply rules" in Status & Diagnostics.':
+        "规则尚未生效，请前往「运行状态」点击「重新应用规则」。",
+    'Isolated DNS sinkhole did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Status & Diagnostics.':
+        "隔离 DNS 引擎未对 PS5 更新域 AAAA 查询返回 NXDOMAIN，请在「运行状态」点击「重新应用规则」。",
+    "LAN IPv6 is enabled without the IPv6 update shield loaded. Refresh the update server list in Status & Diagnostics.":
+        "局域网已开启 IPv6 但 IPv6 更新拦截尚未加载，请在「运行状态」点击「刷新更新服务器 IP」。",
+    'Isolated PS5 DNS sinkhole (:5553) is not running. Click "Re-apply rules" in Status & Diagnostics.':
+        "PS5 专属隔离 DNS 引擎（:5553）未运行，请在「运行状态」点击「重新应用规则」。",
+    "Update server IP list is empty. Refresh the list in Status & Diagnostics.":
+        "更新服务器 IP 列表为空，请在「运行状态」点击「刷新更新服务器 IP」。",
+    "Jailbreak static files directory %s is missing index.html. Check the path in Basic Settings.":
+        "越狱网页目录 %s 缺少 index.html，请在「基本设置」检查目录路径。",
+    'One or more jailbreak services (HTTP/HTTPS/DNS) are not running. Click "Re-apply rules" in Status & Diagnostics.':
+        "部分越狱托管服务（HTTP/HTTPS/DNS）未运行，请在「运行状态」点击「重新应用规则」。",
+    'Router payload folder (%s) is empty. Upload .elf/.bin files in "Payloads & Tools" or copy them to this directory.':
+        "路由器载荷目录（%s）为空。请在「载荷工具」上传 .elf/.bin 文件，或直接拷入该目录。",
+    "Show OpenClash / SSR Plus+ integration details in Status & Diagnostics. Firewall priority compatibility works automatically even when hidden.":
+        "开启后在「运行状态」中展示 OpenClash / SSR Plus+ 协同详情；不开启时防火墙优先级兼容依然自动生效。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))
@@ -888,7 +941,8 @@ for i in range(n):
     entries[(kh, vh)] = blob[off : off + ln]
 
 for en, zh in NEW_ZH.items():
-    kh = sfh_hash(en.encode("utf-8"))
+    # Hash with exact LuCI cbi.js trimws() normalization so runtime _(s) lookup never misses.
+    kh = sfh_hash(luci_trimws(en).encode("utf-8"))
     entries[(kh, 1)] = zh.encode("utf-8")
 
 # Build new LMO binary (4-byte aligned values, index sorted by (kh, vh))
@@ -911,7 +965,7 @@ data_buf.extend(struct.pack(">I", new_idx_off))
 with open(out_lmo, "wb") as f:
     f.write(data_buf)
 
-# Verify 100% of strings in main.js and menu.d resolve cleanly!
+# Verify 100% of strings in main.js and menu.d resolve cleanly via LuCI trimws()!
 verify_blob = open(out_lmo, "rb").read()
 v_idx = struct.unpack(">I", verify_blob[-4:])[0]
 v_n = (len(verify_blob) - 4 - v_idx) // 16
@@ -926,10 +980,20 @@ for m in re.finditer(r"_\('((?:\\.|[^'\\])*)'\)", js):
     s = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
     if s not in strs:
         strs.append(s)
+for m in re.finditer(r'_\("((?:\\.|[^"\\])*)"\)', js):
+    s = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+    if s not in strs:
+        strs.append(s)
 if "PS5 Jailbreak" not in strs:
     strs.append("PS5 Jailbreak")
 
-missing = [s for s in strs if (sfh_hash(s.encode("utf-8")), 1) not in v_map]
+ws_bad = [s for s in strs if s != luci_trimws(s)]
+if ws_bad:
+    for s in ws_bad:
+        print("  WHITESPACE KEY:", repr(s))
+    raise SystemExit(1)
+
+missing = [s for s in strs if (sfh_hash(luci_trimws(s).encode("utf-8")), 1) not in v_map]
 print(f"Built {out_lmo}: {len(verify_blob)} bytes, {v_n} entries.")
 print(f"Coverage check: {len(strs) - len(missing)}/{len(strs)} strings translated (missing={len(missing)}).")
 if missing:
