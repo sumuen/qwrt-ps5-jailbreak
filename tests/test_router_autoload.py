@@ -1398,17 +1398,26 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
         self.assertIn("dus01.ps5.update.playstation.net", l3_v6)
         self.assertIn("gs2.ww.prod.dl.playstation.net", l3_v6)
 
-        # 4. Pure LAN mode (lan_only=1) cuts WAN egress in both ip and mac modes while preserving router + LAN PCs
+        # 4. Pure LAN mode (lan_only=1) enforces prerouting -155 (ahead of OpenClash/PassWall/Nikki) + direct IPv6 cut + forward backup
         self.write_uci_kv({
             "ps5block.main.enabled": "1",
             "ps5block.main.mode": "ip",
             "ps5block.main.lan_only": "1",
             "ps5block.@console[0]": "console",
             "ps5block.@console[0].ip": "192.168.3.110",
+            "ps5block.@console[0].mac": "b4:1f:4d:11:22:33",
             "ps5block.@console[0].enabled": "1",
         })
         rs_lan_ip = self.run_cli("ruleset").stdout
-        self.assertIn('iifname @lan_if oifname != @lan_if ip saddr @console_ips counter drop comment "lan_only_v4"', rs_lan_ip)
+        self.assertIn("chain lan_only_guard {", rs_lan_ip)
+        self.assertIn("type filter hook prerouting priority -155; policy accept;", rs_lan_ip)
+        self.assertIn("iifname @lan_if fib daddr type { local, broadcast, multicast } return", rs_lan_ip)
+        self.assertIn("iifname @lan_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } return", rs_lan_ip)
+        self.assertIn("iifname @lan_if ip6 daddr { fe80::/10, fc00::/7, ff00::/8 } return", rs_lan_ip)
+        self.assertIn("b4:1f:4d:11:22:33", rs_lan_ip)
+        self.assertIn('iifname @lan_if ip saddr @console_ips counter drop comment "lan_only_v4"', rs_lan_ip)
+        self.assertIn('iifname @lan_if meta nfproto ipv6 ether saddr @consoles counter drop comment "lan_only_v6"', rs_lan_ip)
+        self.assertIn('iifname @lan_if oifname != @lan_if ip saddr @console_ips counter drop comment "lan_only_v4_fwd"', rs_lan_ip)
         self.assertIn('iifname != @lan_if oifname @lan_if ip daddr @console_ips meta l4proto tcp counter reject with tcp reset comment "lan_only_v4_in"', rs_lan_ip)
 
         self.write_uci_kv({
@@ -1420,7 +1429,184 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
             "ps5block.@console[0].enabled": "1",
         })
         rs_lan_mac = self.run_cli("ruleset").stdout
-        self.assertIn('iifname @lan_if oifname != @lan_if ether saddr @consoles counter drop comment "lan_only_mac"', rs_lan_mac)
+        self.assertIn('iifname @lan_if ether saddr @consoles counter drop comment "lan_only_mac"', rs_lan_mac)
+        self.assertIn('iifname @lan_if oifname != @lan_if ether saddr @consoles counter drop comment "lan_only_mac_fwd"', rs_lan_mac)
+
+        # 5. Live liveness guard (--live) & do_apply(): NEVER redirect LAN DNS into dead :5553/:5554 when dnsmasq fails to start
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.jb_host_enabled": "0",
+            "ps5block.main.l3_block": "0",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.3.110",
+            "ps5block.@console[0].enabled": "1",
+        })
+        rs_dead_live = self.run_cli("ruleset", "--live").stdout
+        self.assertNotIn("redirect to :5553", rs_dead_live)
+        self.assertNotIn("redirect to :5554", rs_dead_live)
+        self.assertNotIn('comment "force_dns_leak"', rs_dead_live)
+        self.assertNotIn('comment "force_dns_v6_lan_leak"', rs_dead_live)
+
+        fake_dm_fail = self.mock_bin / "dnsmasq"
+        fake_dm_fail.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake_dm_fail.chmod(fake_dm_fail.stat().st_mode | stat.S_IXUSR)
+        fake_nft_ok = self.mock_bin / "nft"
+        fake_nft_ok.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nft_ok.chmod(fake_nft_ok.stat().st_mode | stat.S_IXUSR)
+        apply_fail = self.run_cli("apply", extra_env=share_env)
+        self.assertNotEqual(apply_fail.returncode, 0)
+        err_txt = (self.state_dir / "error").read_text(encoding="utf-8")
+        self.assertIn("failed to start", err_txt)
+        rs_written = (self.state_dir / "ruleset.nft").read_text(encoding="utf-8")
+        self.assertNotIn("redirect to :5553", rs_written)
+        self.assertNotIn("redirect to :5554", rs_written)
+        fake_dm_fail.unlink()
+        fake_nft_ok.unlink()
+
+        # 6. UCI mismatch regressions:
+        # 6A: mode=ip + repeater_block=1 + dns_block=0 + force_dns=0 -> :5554 IS needed; without running :5554 (--live), no dead rep_dns_local emitted
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "0",
+            "ps5block.main.force_dns": "0",
+            "ps5block.main.repeater_block": "1",
+            "ps5block.main.repeater_mac": "aa:bb:cc:dd:ee:ff",
+        })
+        rs_6a_live = self.run_cli("ruleset", "--live").stdout
+        self.assertNotIn("redirect to :5554", rs_6a_live)
+        rs_6a_preview = self.run_cli("ruleset").stdout
+        self.assertIn('rep_dns_local', rs_6a_preview)
+
+        # 6B: jb=0 + dns_block=0 + force_dns=1 + empty dns_server -> no :5553 redirect AND no silent force_dns_leak drop
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "mac",
+            "ps5block.main.jb_host_enabled": "0",
+            "ps5block.main.dns_block": "0",
+            "ps5block.main.force_dns": "1",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].mac": "b4:1f:4d:11:22:33",
+            "ps5block.@console[0].enabled": "1",
+        })
+        rs_6b = self.run_cli("ruleset").stdout
+        self.assertNotIn("redirect to :5553", rs_6b)
+        self.assertNotIn('comment "force_dns_leak"', rs_6b)
+        self.assertNotIn('comment "force_dns_v6_leak"', rs_6b)
+
+        # 7. upstream_dns_target scope suffix (%lo) and LAN-IP-only :53 fallback when dnsmasq port=0
+        fake_ss.write_text(
+            "#!/bin/sh\n"
+            'printf "udp UNCONN 0 0 127.0.0.53%%lo:53 0.0.0.0:*\\n"\n',
+            encoding="utf-8",
+        )
+        self.write_uci_kv({"dhcp.@dnsmasq[0].port": "5353"})
+        self.assertEqual(self.run_cli("upstream-dns").stdout.strip(), "127.0.0.1#5353")
+
+        fake_ss.write_text(
+            "#!/bin/sh\n"
+            'printf "udp UNCONN 0 0 127.0.0.1%%lo:53 0.0.0.0:*\\n"\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(self.run_cli("upstream-dns").stdout.strip(), "127.0.0.1#53")
+
+        fake_ss.write_text(
+            "#!/bin/sh\n"
+            'printf "udp UNCONN 0 0 192.168.3.1:53 0.0.0.0:*\\n"\n',
+            encoding="utf-8",
+        )
+        self.write_uci_kv({"dhcp.@dnsmasq[0].port": "0"})
+        self.assertEqual(self.run_cli("upstream-dns").stdout.strip(), "192.168.3.1#53")
+
+        # 8. status_json force_dns.active must stay False when only dns_local is loaded (strict=1 / force_dns=0),
+        #    and status_text must print lan_only and probe_target instead of main_port
+        fake_nft_st = self.mock_bin / "nft"
+        fake_nft_st.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "list" ] && [ "$2" = "table" ] && [ "$3" = "inet" ] && [ "$4" = "ps5block" ]; then\n'
+            '  printf "table inet ps5block {\\n  chain dns_redirect {\\n    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 fib daddr type local counter packets 3 bytes 240 redirect to :5553 comment \\"dns_local\\"\\n  }\\n  chain lan_only_guard {\\n    iifname @lan_if ip saddr @console_ips counter packets 11 bytes 880 drop comment \\"lan_only_v4\\"\\n    iifname @lan_if meta nfproto ipv6 ether saddr @consoles counter packets 4 bytes 320 drop comment \\"lan_only_v6\\"\\n  }\\n}\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
+        fake_nft_st.chmod(fake_nft_st.stat().st_mode | stat.S_IXUSR)
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.force_dns": "0",
+            "ps5block.main.dns_strict": "1",
+            "ps5block.main.lan_only": "1",
+            "ps5block.main.dns_block": "1",
+            "dhcp.@dnsmasq[0].port": "5353",
+        })
+        jshn_shim = self.base / "jshn-v233.sh"
+        jshn_shim.write_text(
+            (REPO_ROOT / "tests/test_router_autoload.py").read_text(encoding="utf-8")[:0],
+            encoding="utf-8",
+        )
+        # Verify status_json via Python jshn shim (reuse real python3 json builder)
+        jshn_shim.write_text(
+            'JSHN_LOG="$PS5BLOCK_STATE_DIR/jshn.ops"\n'
+            'json_init() { : > "$JSHN_LOG"; }\n'
+            'json_add_object() { printf "OBJ_START\\t%s\\n" "$1" >> "$JSHN_LOG"; }\n'
+            'json_close_object() { printf "OBJ_END\\n" >> "$JSHN_LOG"; }\n'
+            'json_add_array() { printf "ARR_START\\t%s\\n" "$1" >> "$JSHN_LOG"; }\n'
+            'json_close_array() { printf "ARR_END\\n" >> "$JSHN_LOG"; }\n'
+            'json_add_string() { printf "STR\\t%s\\t%s\\n" "$1" "$(printf "%s" "$2" | tr "\\n" " ")" >> "$JSHN_LOG"; }\n'
+            'json_add_int() { printf "INT\\t%s\\t%s\\n" "$1" "$2" >> "$JSHN_LOG"; }\n'
+            'json_add_boolean() { printf "BOOL\\t%s\\t%s\\n" "$1" "$2" >> "$JSHN_LOG"; }\n'
+            'json_dump() {\n'
+            '  python3 - "$JSHN_LOG" <<\'PY\'\n'
+            'import json, sys\n'
+            'root = {}; stack = [root]\n'
+            'for line in open(sys.argv[1], encoding="utf-8"):\n'
+            '    p = line.rstrip("\\n").split("\\t")\n'
+            '    op, k = p[0], (p[1] if len(p) > 1 else "")\n'
+            '    v = p[2] if len(p) > 2 else ""\n'
+            '    cur = stack[-1]\n'
+            '    if op == "OBJ_START":\n'
+            '        o = {}\n'
+            '        cur.append(o) if isinstance(cur, list) else cur.__setitem__(k, o)\n'
+            '        stack.append(o)\n'
+            '    elif op == "ARR_START":\n'
+            '        a = []\n'
+            '        cur.append(a) if isinstance(cur, list) else cur.__setitem__(k, a)\n'
+            '        stack.append(a)\n'
+            '    elif op in ("OBJ_END", "ARR_END"):\n'
+            '        stack.pop()\n'
+            '    elif op == "STR":\n'
+            '        cur.append(v) if isinstance(cur, list) else cur.__setitem__(k, v)\n'
+            '    elif op == "INT":\n'
+            '        iv = int(v) if v.lstrip("-").isdigit() else 0\n'
+            '        cur.append(iv) if isinstance(cur, list) else cur.__setitem__(k, iv)\n'
+            '    elif op == "BOOL":\n'
+            '        bv = v in ("1", "true", "True")\n'
+            '        cur.append(bv) if isinstance(cur, list) else cur.__setitem__(k, bv)\n'
+            'print(json.dumps(root))\n'
+            'PY\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        st_proc = self.run_cli(
+            "status-json",
+            extra_env={
+                "PS5BLOCK_JSHN": str(jshn_shim),
+                "PS5BLOCK_SKIP_PROBE": "1",
+                "PS5BLOCK_SHARE": str(REPO_ROOT / "src/usr/share/ps5block"),
+            },
+        )
+        self.assertEqual(st_proc.returncode, 0, st_proc.stderr)
+        st_obj = json.loads(st_proc.stdout)
+        self.assertFalse(st_obj["layers"]["force_dns"]["active"])
+        self.assertTrue(st_obj["layers"]["lan_only"]["active"])
+        self.assertEqual(st_obj["layers"]["lan_only"]["packets"], 15)
+        self.assertIn("lan_only", PS5BLOCK_SCRIPT.read_text(encoding="utf-8").split("status_text()")[1].split("pkg_manager_detect()")[0])
+        self.assertIn("layers.dns.probe_target", PS5BLOCK_SCRIPT.read_text(encoding="utf-8").split("status_text()")[1].split("pkg_manager_detect()")[0])
+        fake_nft_st.unlink()
 
     def test_dns_forwarder_bind_dynamic_port_and_ip_fallback(self) -> None:
         # Simulate early boot: ubus returns nothing, ip -4 addr returns real LAN IP on br-lan

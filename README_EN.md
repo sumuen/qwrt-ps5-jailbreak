@@ -79,6 +79,7 @@ Please execute these steps:
 ## Troubleshooting & 1-Line Environment Pre-Check
 
 - **Plugin already installed**: Open **Services → PS5 Jailbreak → Diagnostics** in LuCI and click **Export Sanitized Diagnostics** (or run `ps5block diag-report` over SSH). It generates a compact 40–60 line Markdown report with public IPv4/IPv6 prefixes scrubbed to `<PUBLIC_V4>`/`<PUBLIC_V6>`, MACs masked to OUI prefix, and zero proxy subscriptions or credentials. You can also check for updates and trigger a SHA-256 verified background upgrade on the same tab (automatically matching Standard vs `-core`).
+- **DNS coexistence note**: The plugin runs isolated `:5553` / `:5554` DNS engines without polluting main `dnsmasq`, working seamlessly alongside OpenClash, PassWall, Nikki, AdGuardHome, SmartDNS, and MosDNS. Even if main `:53` is served by AdGuardHome or SmartDNS, keep the lightweight `dnsmasq` binary installed for the isolated sinkhole (if startup fails, `ps5block` refuses to load redirects to prevent a DNS blackhole).
 - **Cannot install or open LuCI yet (1-line SSH pre-check)**: Run this read-only, zero-secret command over SSH and paste its output in your issue report to immediately inspect firmware type, `fw4`, core dependencies, package manager (`opkg` vs `apk`), and `/overlay` free space:
 
 ```sh

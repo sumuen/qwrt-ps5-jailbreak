@@ -1962,7 +1962,7 @@ return view.extend({
 			layerRow(_('5. DoH'), _('Drops PS5-scoped connections to public DoH resolvers.'), L.doh,
 				_('Resolvers: %d IPv4, %d IPv6 · Dropped: %d').format((L.doh || {}).v4 || 0, (L.doh || {}).v6 || 0, (L.doh || {}).packets || 0)),
 			layerRow(_('6. Update servers (L3)'), _('Drops dedicated Sony update CDN IPs outbound and sends inbound TCP RST; excludes shared Cloudflare/Akamai CDNs.'), L.l3, l3Details),
-			layerRow(_('7. Pure LAN mode (cut WAN)'), _('Optional: cuts all PS5 WAN traffic while keeping router jb-host and LAN PC access (FTP/Payload) open.'), lanOnlyL,
+			layerRow(_('7. Pure LAN mode (cut WAN)'), _('Optional: drops PS5 WAN traffic (incl. Fake-IP) at prerouting -155 ahead of proxies while keeping router jb-host and LAN PC access open; behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain blocked by :5554 + @upd6.'), lanOnlyL,
 				_('Blocked WAN packets: %d').format(lanOnlyL.packets || 0))
 		]);
 
@@ -2257,7 +2257,7 @@ return view.extend({
 		o.depends('mode', 'mac');
 
 		o = s.taboption('protect', form.Flag, 'lan_only', _('Pure LAN mode (cut PS5 internet)'),
-			_('Optional (off by default). Cuts all PS5 WAN traffic while keeping router jailbreak host and LAN PC access (FTP / Payload) working — 0% update leak risk.'));
+			_('Optional (off by default). Cuts PS5 IPv4 WAN (and direct PS5 IPv6 WAN) at prerouting -155 ahead of OpenClash/PassWall/Nikki while keeping router jailbreak host and LAN PC access (FTP / Payload) working. Behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain guarded by :5554 + @upd6.'));
 		o.default = '0';
 		o.rmempty = false;
 		o.depends('mode', 'ip');

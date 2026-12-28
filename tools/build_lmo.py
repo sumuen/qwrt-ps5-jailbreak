@@ -859,8 +859,8 @@ NEW_ZH = {
     "Drops dedicated Sony update CDN IPs outbound and sends inbound TCP RST; excludes shared Cloudflare/Akamai CDNs.":
         "仅阻断索尼专用更新/下载 CDN IP 并入向发 TCP RST，排除 Cloudflare/Akamai 共享节点避免误伤。",
     "7. Pure LAN mode (cut WAN)": "7. 纯局域网模式（切断外网）",
-    "Optional: cuts all PS5 WAN traffic while keeping router jb-host and LAN PC access (FTP/Payload) open.":
-        "可选：彻底切断 PS5 外网访问，保留本路由越狱页与局域网 PC（推载荷/FTP）连通。",
+    "Optional: drops PS5 WAN traffic (incl. Fake-IP) at prerouting -155 ahead of proxies while keeping router jb-host and LAN PC access open; behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain blocked by :5554 + @upd6.":
+        "可选：在 prerouting -155（早于 OpenClash/PassWall/Nikki）直接切断 PS5 外网与 Fake-IP，保留越狱页与局域网 PC（FTP/推载荷）；无线中继改 MAC 场景下切断 IPv4 外网、IPv6 更新仍由 :5554 + @upd6 兜底。",
     "Blocked WAN packets: %d": "已拦截外网包：%d",
     "3-layer orthogonal · zero non-PS5 impact": "三层正交 · 非 PS5 零误伤",
     "%d active record(s)": "共 %d 条活跃记录",
@@ -868,8 +868,8 @@ NEW_ZH = {
     "Return NXDOMAIN inside isolated :5553/:5554 sinkhole without polluting main dnsmasq (zero impact on non-PS5 devices, compatible with AdGuardHome/SmartDNS/MosDNS/OpenClash).":
         "在独立双栈 :5553/:5554 内返回 NXDOMAIN，绝不污染主 dnsmasq，对非 PS5 设备零误伤并兼容 AdGuardHome/SmartDNS/MosDNS/OpenClash。",
     "Pure LAN mode (cut PS5 internet)": "纯局域网模式（切断 PS5 外网）",
-    "Optional (off by default). Cuts all PS5 WAN traffic while keeping router jailbreak host and LAN PC access (FTP / Payload) working — 0% update leak risk.":
-        "可选（默认关闭）。彻底切断 PS5 外网，仅保留路由器离线越狱页与局域网电脑（FTP/推载荷）通信，实现 0% 偷跑更新风险；需下载自制商店时随时临时关闭即可。",
+    "Optional (off by default). Cuts PS5 IPv4 WAN (and direct PS5 IPv6 WAN) at prerouting -155 ahead of OpenClash/PassWall/Nikki while keeping router jailbreak host and LAN PC access (FTP / Payload) working. Behind a MAC-rewriting repeater, IPv4 WAN is cut and IPv6 updates remain guarded by :5554 + @upd6.":
+        "可选（默认关闭）。在 prerouting -155（早于 OpenClash/PassWall/Nikki）直接切断 PS5 的 IPv4 与直连 IPv6 外网，保留路由器离线越狱页与局域网电脑（FTP/推载荷）通信；无线中继改 MAC 场景下切断 IPv4 外网，IPv6 更新仍由 :5554 + @upd6 兜底。",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))
