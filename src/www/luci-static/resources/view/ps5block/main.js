@@ -231,6 +231,10 @@ function warningText(code) {
 		return _('Rules are not loaded yet. Click "Re-apply rules" in Diagnostics.');
 	case 'openclash_dns_bypass':
 		return _('OpenClash DNS redirect is set to firewall hijack (mode 2), bypassing router DNS. Switch OpenClash "Redirect Local DNS" to dnsmasq mode (1).');
+	case 'openclash_dns_port_collision':
+		return _('OpenClash %s DNS hijack is pointing to PS5-only port :%s instead of the router main DNS. Re-apply ps5block rules and restart OpenClash.').format(arg1 || 'IPv4/IPv6', arg2 || '5553');
+	case 'ipv6_aaaa_not_blocked':
+		return _('Main router DNS did not return NXDOMAIN for PS5 update AAAA lookup. Click "Re-apply rules" in Diagnostics.');
 	case 'openclash_bypass_not_loaded':
 		return _('Console %s is configured in OpenClash bypass but not yet loaded. Reload OpenClash to apply.').format(arg1);
 	case 'openclash_fakeip_console':
@@ -821,6 +825,93 @@ return view.extend({
 			E('div', { 'class': 'ps5jb-grid' }, cards)
 		);
 
+		/* ---- IPv6 Anti-Leak Self-Check (4 pure-local live checks) ---- */
+		if (st.ipv6_check) {
+			var v6 = st.ipv6_check;
+			var v6OverallBadge = v6.overall === 'ok' ? badge('ok', _('Protected'))
+				: (v6.overall === 'ipv4_only' ? badge('info', _('IPv4 only'))
+				: (v6.overall === 'bad' ? badge('bad', _('Leak risk'))
+				: (v6.overall === 'warn' ? badge('warn', _('Needs attention')) : badge('off', _('Off')))));
+
+			var aaaaBadge = v6.aaaa_test === 'blocked' ? badge('ok', _('NXDOMAIN'))
+				: (v6.aaaa_test === 'resolves' ? badge('bad', _('Resolves AAAA!'))
+				: (v6.aaaa_test === 'nodata' ? badge('bad', _('Not NXDOMAIN!'))
+				: (v6.aaaa_test === 'error' ? badge('warn', _('Test failed')) : badge('off', _('Skipped')))));
+
+			var v6RuleLabels = {
+				redirect_lan: _('LAN redirect (force_dns_v6_lan)'),
+				strict_lan: _('LAN strict drop (dns_strict_v6_lan)'),
+				redirect: _('Console redirect (force_dns_v6)'),
+				strict: _('Console strict drop (dns_strict_v6)'),
+				none: _('Not configured')
+			};
+			var v6RuleLabel = v6RuleLabels[v6.dns_v6_rule] || v6RuleLabels.none;
+			var isStrictV6 = v6.dns_v6_rule === 'strict_lan' || v6.dns_v6_rule === 'strict';
+			var isRedirV6 = v6.dns_v6_rule === 'redirect_lan' || v6.dns_v6_rule === 'redirect';
+			var v6DnsBadge = !st.enabled ? badge('off', _('Off'))
+				: (v6.dns_v6_active ? badge('ok', isStrictV6 ? _('Strict drop') : _('Redirect active')) : badge('warn', _('Not loaded')));
+			var v6DnsDetail = isRedirV6
+				? _('%s · Hits: %d · Leaked dropped: %d').format(v6RuleLabel, v6.dns_v6_packets || 0, v6.dns_v6_leaked_dropped || 0)
+				: _('%s · Hits: %d').format(v6RuleLabel, v6.dns_v6_packets || 0);
+
+			var ocPortCollision = !!(v6.oc_running && (!v6.oc_v6_hijack_ok || !v6.oc_v4_hijack_ok));
+			var v6L3Badge = ocPortCollision ? badge('bad', _('Port :5553 collision!'))
+				: (!st.enabled ? badge('off', _('Off'))
+				: (v6.l3_v6_active ? badge('ok', _('Active'))
+				: (v6.l3_v6_rule_loaded ? badge('warn', _('Waiting IPs')) : badge('warn', _('Not loaded')))));
+			var l3RuleName = v6.l3_v6_scope === 'lan' ? 'l3_v6_lan' : 'l3_v6';
+			var v6L3Lines = [
+				E('div', {}, _('Rule: %s · @upd6: %d · Dropped: %d').format(l3RuleName, v6.l3_v6_count || 0, v6.l3_v6_packets || 0))
+			];
+			if (v6.oc_running) {
+				if (!v6.oc_v6_hijack_ok) {
+					v6L3Lines.push(E('div', { 'style': 'margin-top:3px' }, [
+						badge('bad', _('OpenClash IPv6 hijack → :%s (Collision!)').format(v6.oc_v6_hijack_port || '5553'))
+					]));
+				} else if (v6.oc_v6_hijack) {
+					v6L3Lines.push(E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:2px' },
+						_('OpenClash IPv6 hijack target: :%s (not :5553, OK)').format(v6.oc_v6_hijack_port || '53')));
+				} else {
+					v6L3Lines.push(E('div', { 'style': 'opacity:.82;font-size:90%;margin-top:2px' },
+						_('OpenClash IPv6 hijack: none (OK)')));
+				}
+			} else {
+				v6L3Lines.push(E('div', { 'style': 'opacity:.75;font-size:90%;margin-top:2px' },
+					_('OpenClash not running (no DNS hijack conflict)')));
+			}
+
+			var v6Table = E('table', { 'class': 'table', 'style': 'margin-top:8px' }, [
+				statusRow(
+					_('1. LAN IPv6 dual-stack'),
+					v6.lan_dual_stack ? badge('info', _('Dual-stack on')) : badge('off', _('IPv4 only')),
+					[ E('div', {}, _('RA: %s · DHCPv6: %s').format(v6.lan_ra || 'disabled', v6.lan_dhcpv6 || 'disabled')) ]
+				),
+				statusRow(
+					_('2. Main dnsmasq AAAA block'),
+					aaaaBadge,
+					[ E('div', {}, _('Local query 127.0.0.1:%d · %s').format(v6.main_dns_port || 53, 'dus01.ps5.update.playstation.net')) ]
+				),
+				statusRow(
+					_('3. LAN external IPv6 :53 guard'),
+					v6DnsBadge,
+					[ E('div', {}, v6DnsDetail) ]
+				),
+				statusRow(
+					_('4. IPv6 L3 shield & OpenClash port'),
+					v6L3Badge,
+					v6L3Lines
+				)
+			]);
+
+			out.push(E('div', { 'class': 'ps5jb-card', 'style': 'margin-top:14px' }, [
+				E('div', { 'class': 'ps5jb-hero-top' }, [
+					E('strong', {}, _('IPv6 Anti-Leak Self-Check')),
+					v6OverallBadge
+				]),
+				E('div', { 'class': 'ps5jb-table-wrap' }, [ v6Table ])
+			]));
+		}
+
 		/* ---- Add from LAN devices ---- */
 		var candidates = (st.clients || []).filter(function(client) {
 			return !consoles.some(function(c) {
@@ -1336,9 +1427,11 @@ return view.extend({
 
 		/* ---- 2. Update protection layers ---- */
 		var dnsTest = { blocked: badge('ok', _('System update blocked')), resolves: badge('bad', _('System update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.test] || '';
+		var aaaaTest = { blocked: badge('ok', _('AAAA NXDOMAIN')), resolves: badge('bad', _('Resolves AAAA!')), nodata: badge('bad', _('Not NXDOMAIN!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.aaaa_test] || '';
 		var gameTest = { blocked: badge('ok', _('Game update blocked')), resolves: badge('bad', _('Game update resolves!')), error: badge('warn', _('Test failed')), skipped: '' }[L.dns && L.dns.game_test] || '';
 		var dnsDetails = [];
 		if (dnsTest) dnsDetails.push(dnsTest);
+		if (aaaaTest) dnsDetails.push(' ', aaaaTest);
 		if (gameTest) dnsDetails.push(' ', gameTest);
 
 		var fdDetails = [
@@ -1402,15 +1495,19 @@ return view.extend({
 					]
 				));
 				var dnsCoopBadge = oc.dns_coop === 'ok' ? badge('ok', _('Cooperating'))
+					: (oc.dns_coop === 'port_collision' ? badge('bad', _('Port :5553 collision!'))
 					: (oc.dns_coop === 'bypass_risk' ? badge('bad', _('Bypass risk'))
-					: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed'))));
+					: (oc.dns_coop === 'disabled' ? badge('off', _('Off')) : badge('warn', _('Check needed')))));
+				var ocV4PortLabel = oc.dns_hijack_v4_port ? (':' + oc.dns_hijack_v4_port) : '-';
+				var ocV6PortLabel = oc.dns_hijack_v6_port ? (':' + oc.dns_hijack_v6_port) : '-';
 				ocRows.push(statusRow(
 					_('3. DNS cooperation'),
 					dnsCoopBadge,
 					[
-						E('div', {}, _('Redirect mode: %s · OpenClash DNS :%s · Hijack packets v4:%d / v6:%d').format(
+						E('div', {}, _('Redirect mode: %s · OpenClash DNS :%s · Hijack v4:%s (%d) / v6:%s (%d)').format(
 							String(oc.enable_redirect_dns || '0'), oc.dns_port || '7874',
-							oc.dns_hijack_v4_packets || 0, oc.dns_hijack_v6_packets || 0
+							ocV4PortLabel, oc.dns_hijack_v4_packets || 0,
+							ocV6PortLabel, oc.dns_hijack_v6_packets || 0
 						))
 					]
 				));

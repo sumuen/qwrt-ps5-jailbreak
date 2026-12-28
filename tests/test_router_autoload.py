@@ -10,6 +10,7 @@ Covers:
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -306,6 +307,14 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
             '  awk -F= -v k="$2" \'$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { exit !found }\' "$STORE"\n'
             "  exit $?\n"
             "fi\n"
+            'if [ "$1" = "show" ]; then\n'
+            '  if [ -n "$2" ]; then\n'
+            '    awk -v p="$2." \'index($0, p) == 1 { print }\' "$STORE"\n'
+            "  else\n"
+            '    cat "$STORE"\n'
+            "  fi\n"
+            "  exit 0\n"
+            "fi\n"
             "exit 0\n",
             encoding="utf-8",
         )
@@ -336,7 +345,7 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
     def test_version_and_save_send_delete_lifecycle(self) -> None:
         ver_proc = self.run_cli("version")
         self.assertEqual(ver_proc.returncode, 0)
-        self.assertEqual(ver_proc.stdout.strip(), "2.3.0")
+        self.assertEqual(ver_proc.stdout.strip(), "2.3.1")
 
         # Save uploaded binary into router library
         sample_elf = b"\x7fELF-router-payload-sample"
@@ -1137,6 +1146,465 @@ class TestPs5blockCliPayloadManagement(unittest.TestCase):
             ftp_sock.close()
 
 
+    def test_ipv6_ruleset_strict_and_redirect_across_modes(self) -> None:
+        fake_ubus = self.mock_bin / "ubus"
+        fake_ubus.write_text(
+            "#!/bin/sh\n"
+            'echo \'{"l3_device":"br-lan","ipv4-address":[{"address":"192.168.3.1"}]}\'\n',
+            encoding="utf-8",
+        )
+        fake_ubus.chmod(fake_ubus.stat().st_mode | stat.S_IXUSR)
+
+        fake_jf = self.mock_bin / "jsonfilter"
+        fake_jf.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  *l3_device*) echo "br-lan" ;;\n'
+            '  *ipv4-address*) echo "192.168.3.1" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        fake_jf.chmod(fake_jf.stat().st_mode | stat.S_IXUSR)
+
+        def assert_every_5553_is_ipv4(ruleset: str, label: str) -> None:
+            for line in ruleset.splitlines():
+                if "redirect to :5553" in line:
+                    self.assertIn(
+                        "meta nfproto ipv4",
+                        line,
+                        f"[{label}] :5553 redirect missing meta nfproto ipv4: {line}",
+                    )
+
+        # 1. mode=ip, force_dns=1, jb_host_enabled=1, custom main dnsmasq port 5353
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.dns_strict": "0",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.l3_block": "1",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.3.110",
+            "ps5block.@console[0].enabled": "1",
+            "dhcp.@dnsmasq[0].port": "5353",
+        })
+        rs_ip = self.run_cli("ruleset")
+        self.assertEqual(rs_ip.returncode, 0, rs_ip.stderr)
+        assert_every_5553_is_ipv4(rs_ip.stdout, "ip+jb+5353")
+        self.assertIn(
+            'iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter redirect to :5353 comment "force_dns_v6_lan"',
+            rs_ip.stdout,
+        )
+        self.assertIn('comment "force_dns_v6_lan_pkts"', rs_ip.stdout)
+        self.assertIn('comment "force_dns_v6_lan_leak"', rs_ip.stdout)
+        self.assertIn('comment "l3_v6_lan"', rs_ip.stdout)
+
+        # 2. mode=ip + dns_strict=1 must also guard LAN external IPv6 :53 (never weaker than default mode)
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.dns_strict": "1",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.3.110",
+            "ps5block.@console[0].enabled": "1",
+        })
+        rs_strict = self.run_cli("ruleset")
+        self.assertEqual(rs_strict.returncode, 0, rs_strict.stderr)
+        assert_every_5553_is_ipv4(rs_strict.stdout, "ip+strict+jb")
+        self.assertIn(
+            'iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter drop comment "dns_strict_v6_lan"',
+            rs_strict.stdout,
+        )
+        self.assertIn('meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 fib daddr type local counter redirect to :5553 comment "jb_dns_local"', rs_strict.stdout)
+        self.assertNotIn('comment "force_dns_v6_lan"', rs_strict.stdout)
+
+        # 3. mode=mac + jb_host_enabled=1 + repeater_block=1 + custom dns_server
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "mac",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.dns_strict": "0",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.dns_server": "1.1.1.1",
+            "ps5block.main.repeater_block": "1",
+            "ps5block.main.repeater_mac": "aa:bb:cc:dd:ee:ff",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].mac": "b4:1f:4d:11:22:33",
+            "ps5block.@console[0].enabled": "1",
+            "dhcp.@dnsmasq[0].port": "5300",
+        })
+        rs_mac = self.run_cli("ruleset")
+        self.assertEqual(rs_mac.returncode, 0, rs_mac.stderr)
+        assert_every_5553_is_ipv4(rs_mac.stdout, "mac+jb+rep+custom_dns")
+        self.assertIn(
+            'iifname @lan_if ether saddr @consoles meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter redirect to :5300 comment "force_dns_v6"',
+            rs_mac.stdout,
+        )
+        self.assertIn(
+            'iifname @lan_if ether saddr @repeater_macs meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter redirect to :5300 comment "rep_force_dns_v6"',
+            rs_mac.stdout,
+        )
+
+        # 4. mode=global + custom dns_server (no jb_host) and mode=global + jb_host_enabled=1
+        for label, extra in (
+            ("global+custom_dns", {"ps5block.main.jb_host_enabled": "0", "ps5block.main.dns_server": "8.8.8.8"}),
+            ("global+jb", {"ps5block.main.jb_host_enabled": "1"}),
+        ):
+            self.write_uci_kv({
+                "ps5block.main.enabled": "1",
+                "ps5block.main.mode": "global",
+                "ps5block.main.global_force_dns": "1",
+                "ps5block.main.global_dns_strict": "0",
+                **extra,
+            })
+            rs_glob = self.run_cli("ruleset")
+            self.assertEqual(rs_glob.returncode, 0, rs_glob.stderr)
+            assert_every_5553_is_ipv4(rs_glob.stdout, label)
+            self.assertIn(
+                'iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter redirect to :53 comment "force_dns_v6"',
+                rs_glob.stdout,
+            )
+
+        # BusyBox sh parity on ruleset generation
+        busybox_bin = shutil.which("busybox")
+        if busybox_bin:
+            bb_env = os.environ.copy()
+            bb_env["PATH"] = f"{self.mock_bin}:{bb_env['PATH']}"
+            bb_env["PS5BLOCK_STATE_DIR"] = str(self.state_dir)
+            bb_env["QUIET"] = "1"
+            bb_rs = subprocess.run(
+                [busybox_bin, "sh", str(PS5BLOCK_SCRIPT), "ruleset"],
+                env=bb_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert_every_5553_is_ipv4(bb_rs.stdout, "busybox-global+jb")
+
+    def test_dns_forwarder_bind_dynamic_port_and_ip_fallback(self) -> None:
+        # Simulate early boot: ubus returns nothing, ip -4 addr returns real LAN IP on br-lan
+        fake_ubus = self.mock_bin / "ubus"
+        fake_ubus.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake_ubus.chmod(fake_ubus.stat().st_mode | stat.S_IXUSR)
+
+        fake_ip = self.mock_bin / "ip"
+        fake_ip.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-4" ] && [ "$2" = "addr" ]; then\n'
+            '  printf "7: br-lan: <BROADCAST,MULTICAST,UP,LOWER_UP>\\n    inet 192.168.3.1/24 brd 192.168.3.255 scope global br-lan\\n"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        fake_ip.chmod(fake_ip.stat().st_mode | stat.S_IXUSR)
+
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.blocklist": "updates",
+            "dhcp.@dnsmasq[0].port": "5353",
+        })
+        conf_proc = self.run_cli(
+            "dns-forwarder-conf",
+            extra_env={"PS5BLOCK_SHARE": str(REPO_ROOT / "src/usr/share/ps5block")},
+        )
+        self.assertEqual(conf_proc.returncode, 0, conf_proc.stderr)
+        conf = conf_proc.stdout
+        self.assertIn("port=5553", conf)
+        self.assertIn("bind-dynamic", conf)
+        self.assertNotIn("bind-interfaces", conf)
+        self.assertNotIn("listen-address=127.0.0.1", conf)
+        self.assertIn("listen-address=192.168.3.1", conf)
+        self.assertNotIn("listen-address=192.168.1.1", conf)
+        self.assertIn("server=127.0.0.1#5353", conf)
+        self.assertIn("host-record=manuals.playstation.net,192.168.3.1", conf)
+
+        # When ip -4 addr also fails, fall back to UCI network.lan.ipaddr before 192.168.1.1, and default port to 53
+        fake_ip.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.jb_host_enabled": "1",
+            "ps5block.main.dns_block": "0",
+            "network.lan.ipaddr": "192.168.88.1/24",
+        })
+        conf_uci = self.run_cli(
+            "dns-forwarder-conf",
+            extra_env={"PS5BLOCK_SHARE": str(REPO_ROOT / "src/usr/share/ps5block")},
+        )
+        self.assertEqual(conf_uci.returncode, 0, conf_uci.stderr)
+        self.assertIn("listen-address=192.168.88.1", conf_uci.stdout)
+        self.assertIn("server=127.0.0.1#53", conf_uci.stdout)
+        self.assertNotIn("listen-address=127.0.0.1", conf_uci.stdout)
+
+    def test_status_json_openclash_hijack_and_ipv6_self_check(self) -> None:
+        jshn_shim = self.base / "jshn-v6.sh"
+        jshn_shim.write_text(
+            "#!/bin/sh\n"
+            "JSHN_PY='import json, sys\n"
+            "ops = [line.split(\"\\t\", 2) for line in sys.stdin.read().splitlines() if line]\n"
+            "root = {}\n"
+            "stack = [root]\n"
+            "for op in ops:\n"
+            "    kind = op[0]\n"
+            "    if kind == \"obj\":\n"
+            "        k = op[1]; node = {}\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(node)\n"
+            "        else: cur[k] = node\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"arr\":\n"
+            "        k = op[1]; node = []\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(node)\n"
+            "        else: cur[k] = node\n"
+            "        stack.append(node)\n"
+            "    elif kind == \"pop\":\n"
+            "        stack.pop()\n"
+            "    else:\n"
+            "        k, v = op[1], (op[2] if len(op) > 2 else \"\")\n"
+            "        if kind == \"int\": val = int(v) if v.lstrip(\"-\").isdigit() else 0\n"
+            "        elif kind == \"bool\": val = (v in (\"1\", \"true\"))\n"
+            "        else: val = v\n"
+            "        cur = stack[-1]\n"
+            "        if isinstance(cur, list): cur.append(val)\n"
+            "        else: cur[k] = val\n"
+            "print(json.dumps(root))'\n"
+            "json_init() { JSHN_LOG=\"$PS5BLOCK_STATE_DIR/.jshn-v6.log\"; : > \"$JSHN_LOG\"; }\n"
+            "json_add_string() { printf 'str\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_int() { printf 'int\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_boolean() { printf 'bool\\t%s\\t%s\\n' \"$1\" \"$2\" >> \"$JSHN_LOG\"; }\n"
+            "json_add_object() { printf 'obj\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_object() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_add_array() { printf 'arr\\t%s\\n' \"$1\" >> \"$JSHN_LOG\"; }\n"
+            "json_close_array() { printf 'pop\\n' >> \"$JSHN_LOG\"; }\n"
+            "json_dump() { python3 -c \"$JSHN_PY\" < \"$JSHN_LOG\"; }\n",
+            encoding="utf-8",
+        )
+
+        nft_dstnat_file = self.base / "nft_dstnat.txt"
+        nft_table_file = self.base / "nft_table.txt"
+        nft_upd6_file = self.base / "nft_upd6.txt"
+        nslookup_log = self.base / "nslookup.log"
+        nslookup_mode = self.base / "nslookup.mode"
+        oc_conf = self.base / "openclash.conf"
+        oc_conf.write_text("# mock openclash\n", encoding="utf-8")
+
+        fake_pidof = self.mock_bin / "pidof"
+        fake_pidof.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "clash_meta" ] && [ "${MOCK_OC_RUNNING:-1}" = "1" ]; then echo 4242; exit 0; fi\n'
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        fake_pidof.chmod(fake_pidof.stat().st_mode | stat.S_IXUSR)
+
+        fake_nft = self.mock_bin / "nft"
+        fake_nft.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            f'  "list chain inet fw4 dstnat") cat "{nft_dstnat_file}" ;;\n'
+            '  "list chain inet fw4 openclash") echo "chain openclash {}" ;;\n'
+            '  "list chain inet fw4 openclash_v6") echo "chain openclash_v6 {}" ;;\n'
+            '  "list chain inet fw4 openclash_mangle") echo "chain openclash_mangle {}" ;;\n'
+            '  "list chain inet fw4 openclash_mangle_v6") echo "chain openclash_mangle_v6 {}" ;;\n'
+            f'  "list table inet ps5block") cat "{nft_table_file}" ;;\n'
+            f'  "list set inet ps5block upd6") cat "{nft_upd6_file}" ;;\n'
+            '  "list set inet ps5block upd4") printf "set upd4 {\\n elements = { 1.2.3.4 }\\n}\\n" ;;\n'
+            '  "list set inet ps5block doh4"|"list set inet ps5block doh6") printf "set d {\\n elements = { 1.1.1.1 }\\n}\\n" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        fake_nft.chmod(fake_nft.stat().st_mode | stat.S_IXUSR)
+
+        fake_nslookup = self.mock_bin / "nslookup"
+        fake_nslookup.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{nslookup_log}"\n'
+            f'mode="$(cat "{nslookup_mode}" 2>/dev/null)"\n'
+            'case "$*" in\n'
+            '  *-type=aaaa*)\n'
+            '    if [ "$mode" = "aaaa_leak" ]; then\n'
+            '      printf "Server:\\t127.0.0.1\\nAddress:\\t127.0.0.1#53\\n\\nName:\\tdus01.ps5.update.playstation.net\\nAddress: 2600:1408::1\\n"\n'
+            "      exit 0\n"
+            "    fi\n"
+            '    printf "Server:\\t127.0.0.1\\nAddress:\\t127.0.0.1#53\\n\\n** server can\\047t find dus01.ps5.update.playstation.net: NXDOMAIN\\n"\n'
+            "    exit 1\n"
+            "    ;;\n"
+            "  *)\n"
+            '    printf "Server:\\t127.0.0.1\\nAddress:\\t127.0.0.1#53\\n\\n** server can\\047t find dus01.ps5.update.playstation.net: NXDOMAIN\\n"\n'
+            "    exit 1\n"
+            "    ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        fake_nslookup.chmod(fake_nslookup.stat().st_mode | stat.S_IXUSR)
+
+        fake_arp = self.base / "arp-v6"
+        fake_arp.write_text("IP address HW type Flags HW address Mask Device\n", encoding="utf-8")
+        fake_leases = self.base / "leases-v6"
+        fake_leases.write_text("", encoding="utf-8")
+
+        base_env = {
+            "PS5BLOCK_JSHN": str(jshn_shim),
+            "PS5BLOCK_ARP": str(fake_arp),
+            "PS5BLOCK_LEASES": str(fake_leases),
+            "PS5BLOCK_CONNTRACK": str(self.base / "no-conntrack"),
+            "PS5BLOCK_OC_CONF": str(oc_conf),
+            "PS5BLOCK_SHARE": str(REPO_ROOT / "src/usr/share/ps5block"),
+            "PS5BLOCK_SKIP_PROBE": "1",
+        }
+
+        # Scenario A: Dual-stack healthy + OpenClash modern meta nfproto ipv4 / ip6 nexthdr -> :53
+        nft_dstnat_file.write_text(
+            'chain dstnat {\n'
+            '  meta nfproto ipv4 udp dport 53 counter packets 120 bytes 9600 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '  meta nfproto ipv4 tcp dport 53 counter packets 5 bytes 300 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '  ip6 nexthdr udp udp dport 53 counter packets 34 bytes 2720 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        nft_table_file.write_text(
+            'table inet ps5block {\n'
+            '  chain dns_redirect {\n'
+            '    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 counter packets 10 bytes 800 redirect to :5553 comment "force_dns"\n'
+            '    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 19 bytes 1520 redirect to :5353 comment "force_dns_v6_lan"\n'
+            '  }\n'
+            '  chain block {\n'
+            '    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 42 bytes 3360 comment "force_dns_v6_lan_pkts"\n'
+            '    iifname @lan_if ip daddr @upd4 counter packets 3 bytes 180 drop comment "l3_v4"\n'
+            '    iifname @lan_if ip6 daddr @upd6 counter packets 7 bytes 560 drop comment "l3_v6_lan"\n'
+            '  }\n'
+            '  chain forward_guard {\n'
+            '    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter packets 2 bytes 160 drop comment "force_dns_v6_lan_leak"\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        nft_upd6_file.write_text(
+            'set upd6 {\n'
+            '  type ipv6_addr\n'
+            '  elements = { 2600:1408::1, 2600:1408::2, 2600:1408::3 }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        nslookup_mode.write_text("nxdomain", encoding="utf-8")
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.force_dns": "1",
+            "ps5block.main.dns_strict": "0",
+            "ps5block.main.l3_block": "1",
+            "ps5block.main.blocklist": "updates",
+            "ps5block.@console[0]": "console",
+            "ps5block.@console[0].ip": "192.168.3.110",
+            "ps5block.@console[0].enabled": "1",
+            "dhcp.lan.ra": "server",
+            "dhcp.lan.dhcpv6": "server",
+            "dhcp.cfg01411c": "dnsmasq",
+            "dhcp.cfg01411c.address": "/update.playstation.net/",
+            "dhcp.@dnsmasq[0].port": "5353",
+            "openclash.config.en_mode": "redir-host",
+            "openclash.config.enable_redirect_dns": "1",
+            "openclash.config.ipv6_enable": "1",
+            "openclash.config.dns_port": "7874",
+        })
+        st_ok = self.run_cli("status-json", extra_env=base_env)
+        self.assertEqual(st_ok.returncode, 0, st_ok.stderr)
+        parsed_ok = json.loads(st_ok.stdout)
+        oc_ok = parsed_ok["integrations"]["openclash"]
+        self.assertTrue(oc_ok["dns_hijack_v4"])
+        self.assertEqual(oc_ok["dns_hijack_v4_packets"], 125)
+        self.assertEqual(oc_ok["dns_hijack_v4_port"], "53")
+        self.assertFalse(oc_ok["dns_hijack_v4_port_collision"])
+        self.assertTrue(oc_ok["dns_hijack_v6"])
+        self.assertEqual(oc_ok["dns_hijack_v6_packets"], 34)
+        self.assertEqual(oc_ok["dns_hijack_v6_port"], "53")
+        self.assertFalse(oc_ok["dns_hijack_v6_port_collision"])
+        self.assertEqual(oc_ok["dns_coop"], "ok")
+
+        v6_ok = parsed_ok["ipv6_check"]
+        self.assertEqual(v6_ok["overall"], "ok")
+        self.assertEqual(v6_ok["lan_ra"], "server")
+        self.assertEqual(v6_ok["lan_dhcpv6"], "server")
+        self.assertTrue(v6_ok["lan_dual_stack"])
+        self.assertEqual(v6_ok["main_dns_port"], 5353)
+        self.assertEqual(v6_ok["aaaa_test"], "blocked")
+        self.assertEqual(v6_ok["dns_v6_rule"], "redirect_lan")
+        self.assertTrue(v6_ok["dns_v6_active"])
+        self.assertEqual(v6_ok["dns_v6_packets"], 42)
+        self.assertEqual(v6_ok["dns_v6_leaked_dropped"], 2)
+        self.assertTrue(v6_ok["l3_v6_active"])
+        self.assertEqual(v6_ok["l3_v6_count"], 3)
+        self.assertEqual(v6_ok["l3_v6_packets"], 7)
+        self.assertTrue(v6_ok["oc_running"])
+        self.assertTrue(v6_ok["oc_v6_hijack"])
+        self.assertEqual(v6_ok["oc_v6_hijack_port"], "53")
+        self.assertTrue(v6_ok["oc_v6_hijack_ok"])
+        self.assertIn("-port=5353 -type=aaaa dus01.ps5.update.playstation.net 127.0.0.1", nslookup_log.read_text(encoding="utf-8"))
+        self.assertFalse(any(w.startswith("openclash_dns_port_collision") for w in parsed_ok["warnings"]))
+
+        # Scenario B: OpenClash IPv6 DNS hijack mistakenly points to :5553 AND AAAA resolves!
+        nft_dstnat_file.write_text(
+            'chain dstnat {\n'
+            '  meta nfproto ipv4 udp dport 53 counter packets 10 bytes 800 redirect to :53 comment "OpenClash DNS Hijack"\n'
+            '  ip6 nexthdr udp udp dport 53 counter packets 9 bytes 720 redirect to :5553 comment "OpenClash DNS Hijack"\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        nslookup_mode.write_text("aaaa_leak", encoding="utf-8")
+        st_bad = self.run_cli("status-json", extra_env=base_env)
+        self.assertEqual(st_bad.returncode, 0, st_bad.stderr)
+        parsed_bad = json.loads(st_bad.stdout)
+        oc_bad = parsed_bad["integrations"]["openclash"]
+        self.assertEqual(oc_bad["dns_hijack_v6_port"], "5553")
+        self.assertTrue(oc_bad["dns_hijack_v6_port_collision"])
+        self.assertEqual(oc_bad["dns_coop"], "port_collision")
+        self.assertEqual(oc_bad["health"], "warn")
+        self.assertEqual(parsed_bad["ipv6_check"]["overall"], "bad")
+        self.assertEqual(parsed_bad["ipv6_check"]["aaaa_test"], "resolves")
+        self.assertFalse(parsed_bad["ipv6_check"]["oc_v6_hijack_ok"])
+        self.assertIn("openclash_dns_port_collision:IPv6:5553", parsed_bad["warnings"])
+        self.assertIn("ipv6_aaaa_not_blocked", parsed_bad["warnings"])
+
+        # Scenario C: IPv4-only LAN + strict mode dns_strict_v6_lan
+        nft_table_file.write_text(
+            'table inet ps5block {\n'
+            '  chain block {\n'
+            '    iifname @lan_if meta nfproto ipv4 ip saddr @console_ips meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 4 bytes 320 drop comment "dns_strict"\n'
+            '    iifname @lan_if meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr type != local counter packets 11 bytes 880 drop comment "dns_strict_v6_lan"\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        nslookup_mode.write_text("nxdomain", encoding="utf-8")
+        self.write_uci_kv({
+            "ps5block.main.enabled": "1",
+            "ps5block.main.mode": "ip",
+            "ps5block.main.dns_block": "1",
+            "ps5block.main.dns_strict": "1",
+            "ps5block.main.blocklist": "updates",
+            "dhcp.lan.ra": "disabled",
+            "dhcp.lan.dhcpv6": "disabled",
+            "dhcp.cfg01411c": "dnsmasq",
+            "dhcp.cfg01411c.address": "/update.playstation.net/",
+        })
+        st_v4 = self.run_cli("status-json", extra_env={**base_env, "MOCK_OC_RUNNING": "0"})
+        self.assertEqual(st_v4.returncode, 0, st_v4.stderr)
+        parsed_v4 = json.loads(st_v4.stdout)
+        self.assertEqual(parsed_v4["ipv6_check"]["overall"], "ipv4_only")
+        self.assertFalse(parsed_v4["ipv6_check"]["lan_dual_stack"])
+        self.assertEqual(parsed_v4["ipv6_check"]["dns_v6_rule"], "strict_lan")
+        self.assertTrue(parsed_v4["ipv6_check"]["dns_v6_active"])
+        self.assertEqual(parsed_v4["ipv6_check"]["dns_v6_packets"], 11)
+        self.assertEqual(parsed_v4["layers"]["dns_strict"]["packets"], 15)
+
+
 class TestFrontendAndUiContracts(unittest.TestCase):
     def test_zero_css_gradients(self) -> None:
         for path in (LUCI_MAIN_JS, INDEX_HTML, INJECT_HTML):
@@ -1183,8 +1651,24 @@ class TestFrontendAndUiContracts(unittest.TestCase):
             "Online · Not jailbroken",
             "Open Payload Manager",
             "Refresh Status",
+            "ipv6_check",
+            "IPv6 Anti-Leak Self-Check",
+            "openclash_dns_port_collision",
+            "ipv6_aaaa_not_blocked",
+            "dns_hijack_v6_port",
+            "aaaa_test",
+            "dns_v6_packets",
+            "l3_v6_count",
         ):
             self.assertIn(token, luci_src, f"LuCI main.js missing live status token {token!r}")
+
+    def test_readme_excludes_non_openwrt_firmwares(self) -> None:
+        zh = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        en = (REPO_ROOT / "README_EN.md").read_text(encoding="utf-8")
+        self.assertIn("华硕梅林", zh)
+        self.assertIn("Padavan", zh)
+        self.assertIn("Asuswrt-Merlin", en)
+        self.assertIn("Padavan", en)
 
 
 if __name__ == "__main__":

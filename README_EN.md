@@ -8,7 +8,7 @@ An all-in-one **PS5 Update Blocker + Offline Transparent Jailbreak Host** LuCI p
 
 ## Router Requirements & Tested Environment
 
-- **Firewall Requirement**: Requires **`firewall4` (`fw4` / `nftables`)** — OpenWrt `22.03+`, QWRT, ImmortalWrt, or iStoreOS modern `fw4` builds. Legacy `firewall3` (`iptables`-only) firmwares are **not supported**. Zero Python, zero Docker, architecture-independent (`all` / `noarch` — ARM / x86 / MIPS).
+- **Firmware & Firewall Requirement**: Requires **`firewall4` (`fw4` / `nftables`)** — OpenWrt `22.03+`, QWRT, ImmortalWrt, or iStoreOS modern `fw4` builds. Non-OpenWrt firmwares (such as Asuswrt-Merlin / Padavan) and legacy `firewall3` (`iptables`-only) firmwares are **not supported**. Zero Python, zero Docker, architecture-independent (`all` / `noarch` — ARM / x86 / MIPS).
 - **Tested Hardware**:
   - Router: **JDCloud BE6500** (`ipq53xx` / `aarch64_cortex-a53`), **QWRT `25.12.2`** (`R26.10.3 / QSDK 12.5`, Linux `5.4.213`, `fw4`)
   - Consoles: PS5 Slim **FW `13.60`** & region-locked JP PS5 **FW `14.00.00.39`**

@@ -688,6 +688,46 @@ NEW_ZH = {
     "Open Payload Manager": "打开 Payload Manager",
     "Jailbroken": "已越狱",
     "Not jailbroken": "未越狱",
+
+    # v2.3.1 IPv6 anti-leak self-check & OpenClash DNS hijack port collision checks
+    "OpenClash %s DNS hijack is pointing to PS5-only port :%s instead of the router main DNS. Re-apply ps5block rules and restart OpenClash.":
+        "检测到 OpenClash %s DNS 劫持错指向了 PS5 专用端口 :%s（非路由器主 DNS）。请先重新应用 ps5block 规则，再重启一次 OpenClash。",
+    "Main router DNS did not return NXDOMAIN for PS5 update AAAA lookup. Click \"Re-apply rules\" in Diagnostics.":
+        "路由器主 DNS 查询 PS5 更新域名 AAAA 未返回 NXDOMAIN，请在「诊断」中点击「重新应用规则」。",
+    "IPv6 Anti-Leak Self-Check": "IPv6 防偷跑自检",
+    "Protected": "已严密防护",
+    "Leak risk": "存在偷跑风险",
+    "Needs attention": "需检查",
+    "1. LAN IPv6 dual-stack": "1. LAN IPv6 双栈状态",
+    "Dual-stack on": "双栈已启用",
+    "RA: %s · DHCPv6: %s": "RA：%s · DHCPv6：%s",
+    "2. Main dnsmasq AAAA block": "2. 主 dnsmasq AAAA 拦截实测",
+    "NXDOMAIN": "已拦截（NXDOMAIN）",
+    "Resolves AAAA!": "解析出了 IPv6！",
+    "Not NXDOMAIN!": "未返回 NXDOMAIN！",
+    "Skipped": "已跳过",
+    "Local query 127.0.0.1:%d · %s": "本机实测 127.0.0.1:%d · %s",
+    "3. LAN external IPv6 :53 guard": "3. 全 LAN 外网 IPv6 :53 防护",
+    "LAN redirect (force_dns_v6_lan)": "全 LAN 重定向（force_dns_v6_lan）",
+    "LAN strict drop (dns_strict_v6_lan)": "全 LAN 严格丢弃（dns_strict_v6_lan）",
+    "Console redirect (force_dns_v6)": "主机重定向（force_dns_v6）",
+    "Console strict drop (dns_strict_v6)": "主机严格丢弃（dns_strict_v6）",
+    "Not configured": "未启用规则",
+    "Strict drop": "严格丢弃生效",
+    "Redirect active": "重定向生效",
+    "%s · Hits: %d · Leaked dropped: %d": "%s · 命中：%d · 拦截逃逸：%d",
+    "%s · Hits: %d": "%s · 命中：%d",
+    "4. IPv6 L3 shield & OpenClash port": "4. IPv6 L3 盾与 OpenClash 端口校验",
+    "Port :5553 collision!": "误指 :5553 冲突！",
+    "Waiting IPs": "等待刷新列表",
+    "Rule: %s · @upd6: %d · Dropped: %d": "规则：%s · @upd6 数量：%d · 已拦截：%d",
+    "OpenClash IPv6 hijack → :%s (Collision!)": "OpenClash IPv6 劫持指向 :%s（冲突！）",
+    "OpenClash IPv6 hijack target: :%s (not :5553, OK)": "OpenClash IPv6 劫持目标：:%s（非 :5553，正常）",
+    "OpenClash IPv6 hijack: none (OK)": "OpenClash 未启用 IPv6 DNS 劫持（正常）",
+    "OpenClash not running (no DNS hijack conflict)": "OpenClash 未运行（无 DNS 劫持冲突）",
+    "AAAA NXDOMAIN": "AAAA 已拦截",
+    "Redirect mode: %s · OpenClash DNS :%s · Hijack v4:%s (%d) / v6:%s (%d)":
+        "劫持模式：%s · OpenClash DNS :%s · 劫持 v4:%s（%d）/ v6:%s（%d）",
 }
 
 base = os.path.dirname(os.path.abspath(__file__))

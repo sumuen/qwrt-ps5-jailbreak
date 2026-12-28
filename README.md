@@ -8,7 +8,7 @@
 
 ## 路由器要求与实测环境
 
-- **防火墙要求**：必须使用 **`firewall4`（`fw4` / `nftables`）**，即 OpenWrt `22.03+` / QWRT / ImmortalWrt / iStoreOS 现代 `fw4` 固件；**不支持**仅含旧版 `firewall3`（`iptables`）的固件。零 Python、零 Docker，全架构通用（ARM / x86 / MIPS）。
+- **防火墙与固件要求**：必须使用 **`firewall4`（`fw4` / `nftables`）**，即 OpenWrt `22.03+` / QWRT / ImmortalWrt / iStoreOS 现代 `fw4` 固件；**不支持**华硕梅林（Asuswrt-Merlin）/ Padavan 等非 OpenWrt 固件，也不支持仅含旧版 `firewall3`（`iptables`）的固件。零 Python、零 Docker，全架构通用（ARM / x86 / MIPS）。
 - **实测机器**：
   - 路由器：京东云 BE6500（`JDCloud BE6500`，高通 `ipq53xx` / `aarch64_cortex-a53`），固件 **QWRT `25.12.2`**（`R26.10.3 / QSDK 12.5`，Linux `5.4.213`，`fw4`）
   - PS5：日版 PS5 Slim **FW `13.60`** 与日版锁区 PS5 **FW `14.00.00.39`**
